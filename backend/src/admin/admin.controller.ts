@@ -22,11 +22,13 @@ import { UpdateGameDto } from './dto/update-game.dto';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { UploadLogoDto } from './dto/upload-logo.dto';
+import { AdminOrdersQueryDto } from './dto/admin-orders-query.dto';
+import { AdminTransactionsQueryDto } from './dto/admin-transactions-query.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { Role } from '@prisma/client';
+import { Role, OrderStatus } from '@prisma/client';
 
 @ApiTags('Admin Panel')
 @Controller('admin')
@@ -103,6 +105,82 @@ export class AdminController {
   @ApiResponse({ status: 200, description: 'Paginated API request logs' })
   async getLogs(@Query() query: LogsQueryDto) {
     return this.adminService.getApiLogs(query);
+  }
+
+  // ==========================================
+  // ORDERS MANAGEMENT
+  // ==========================================
+
+  @Get('orders')
+  @ApiOperation({ summary: 'List and search all reseller game top-up orders' })
+  @ApiResponse({ status: 200, description: 'Paginated orders with revenue and profit metrics' })
+  async getOrders(@Query() query: AdminOrdersQueryDto) {
+    return this.adminService.getOrders(query);
+  }
+
+  @Get('orders/:id')
+  @ApiOperation({ summary: 'Get complete order details including upstream responses and profit' })
+  @ApiParam({ name: 'id', description: 'Order ID' })
+  @ApiResponse({ status: 200, description: 'Order detail' })
+  async getOrderDetail(@Param('id') id: string) {
+    return this.adminService.getOrderDetail(id);
+  }
+
+  @Post('orders/:id/refund')
+  @ApiOperation({ summary: 'Manually refund order amount back to reseller wallet' })
+  @ApiParam({ name: 'id', description: 'Order ID' })
+  @ApiResponse({ status: 200, description: 'Order refunded atomically and credited to reseller' })
+  async refundOrder(
+    @Param('id') id: string,
+    @Body('reason') reason: string,
+    @CurrentUser('id') adminId: string,
+    @Req() req: any,
+  ) {
+    const ip = req.ip || req.connection?.remoteAddress;
+    return this.adminService.refundOrder(id, adminId, reason, ip);
+  }
+
+  @Patch('orders/:id/status')
+  @ApiOperation({ summary: 'Manually override order status' })
+  @ApiParam({ name: 'id', description: 'Order ID' })
+  @ApiResponse({ status: 200, description: 'Order status updated' })
+  async updateOrderStatus(
+    @Param('id') id: string,
+    @Body('status') status: OrderStatus,
+    @CurrentUser('id') adminId: string,
+    @Req() req: any,
+  ) {
+    const ip = req.ip || req.connection?.remoteAddress;
+    return this.adminService.updateOrderStatus(id, status, adminId, ip);
+  }
+
+  // ==========================================
+  // TRANSACTION LEDGER
+  // ==========================================
+
+  @Get('transactions')
+  @ApiOperation({ summary: 'View complete platform-wide balance transaction history' })
+  @ApiResponse({ status: 200, description: 'Paginated balance transactions' })
+  async getTransactions(@Query() query: AdminTransactionsQueryDto) {
+    return this.adminService.getTransactions(query);
+  }
+
+  // ==========================================
+  // SYSTEM & PROVIDER MONITORING
+  // ==========================================
+
+  @Get('provider/status')
+  @ApiOperation({ summary: 'Check upstream SoraTopup API connectivity and wallet balance' })
+  @ApiResponse({ status: 200, description: 'Upstream provider connection metrics' })
+  async getProviderStatus() {
+    return this.adminService.getProviderStatus();
+  }
+
+  @Get('system/info')
+  @ApiOperation({ summary: 'System diagnostics, database health, memory and entity counts' })
+  @ApiResponse({ status: 200, description: 'System health diagnostics' })
+  async getSystemInfo() {
+    return this.adminService.getSystemInfo();
   }
 
   // ==========================================

@@ -35,22 +35,29 @@ export class AllExceptionsFilter implements ExceptionFilter {
         details = obj.details;
       }
 
-      // Map domain error codes
-      const msgStr = Array.isArray(message) ? message.join(' ') : String(message);
-      if (status === HttpStatus.UNAUTHORIZED) {
-        errorCode = errorCode === 'HTTP_ERROR' ? 'INVALID_API_KEY' : errorCode;
-      } else if (status === HttpStatus.TOO_MANY_REQUESTS) {
-        errorCode = 'RATE_LIMITED';
-      } else if (status === HttpStatus.CONFLICT || msgStr.toLowerCase().includes('duplicate')) {
-        errorCode = 'DUPLICATE_ORDER';
-      } else if (status === HttpStatus.PAYMENT_REQUIRED || msgStr.toLowerCase().includes('insufficient balance')) {
-        errorCode = 'INSUFFICIENT_BALANCE';
-      } else if (msgStr.toLowerCase().includes('game')) {
-        errorCode = 'INVALID_GAME';
-      } else if (msgStr.toLowerCase().includes('product')) {
-        errorCode = 'INVALID_PRODUCT';
-      } else if (msgStr.toLowerCase().includes('player') || msgStr.toLowerCase().includes('server id')) {
-        errorCode = 'INVALID_PLAYER_ID';
+      // Map domain error codes only when no explicit domain error code was provided
+      const hasExplicitCode =
+        typeof res === 'object' &&
+        res !== null &&
+        typeof (res as Record<string, any>).code === 'string';
+
+      if (!hasExplicitCode) {
+        const msgStr = Array.isArray(message) ? message.join(' ') : String(message);
+        if (status === HttpStatus.UNAUTHORIZED) {
+          errorCode = errorCode === 'HTTP_ERROR' ? 'INVALID_API_KEY' : errorCode;
+        } else if (status === HttpStatus.TOO_MANY_REQUESTS) {
+          errorCode = 'RATE_LIMITED';
+        } else if (status === HttpStatus.CONFLICT || msgStr.toLowerCase().includes('duplicate')) {
+          errorCode = 'DUPLICATE_ORDER';
+        } else if (status === HttpStatus.PAYMENT_REQUIRED || msgStr.toLowerCase().includes('insufficient balance')) {
+          errorCode = 'INSUFFICIENT_BALANCE';
+        } else if (msgStr.toLowerCase().includes('game')) {
+          errorCode = 'INVALID_GAME';
+        } else if (msgStr.toLowerCase().includes('product')) {
+          errorCode = 'INVALID_PRODUCT';
+        } else if (msgStr.toLowerCase().includes('player') || msgStr.toLowerCase().includes('server id')) {
+          errorCode = 'INVALID_PLAYER_ID';
+        }
       }
     } else if (exception instanceof Error) {
       this.logger.error(

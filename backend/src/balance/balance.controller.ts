@@ -2,12 +2,13 @@ import { Controller, Get, UseGuards, UnauthorizedException } from '@nestjs/commo
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { ResellerApiGuard } from '../auth/guards/reseller-api.guard';
 import { RateLimitGuard } from '../common/rate-limit/rate-limit.guard';
+import { AntiTamperGuard } from '../common/security/anti-tamper.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { PrismaService } from '../prisma/prisma.service';
 
 @ApiTags('Public Reseller API')
 @Controller('balance')
-@UseGuards(ResellerApiGuard, RateLimitGuard)
+@UseGuards(ResellerApiGuard, RateLimitGuard, AntiTamperGuard)
 @ApiBearerAuth('api-key')
 export class BalanceController {
   constructor(private readonly prisma: PrismaService) {}

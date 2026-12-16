@@ -2,6 +2,9 @@
 # SakuraAPI Master .gitignore
 # ==========================================
 
+# Local PostgreSQL Data
+pgsql_data/
+
 # Dependencies
 node_modules/
 */node_modules/
@@ -71,3 +74,10 @@ scratch/
 backend/scratch/
 *.tmp
 *.temp
+
+# Database Backups & Archives
+Databackup/
+*.sql
+*.sql.gz
+*.tar.gz
+*.zip

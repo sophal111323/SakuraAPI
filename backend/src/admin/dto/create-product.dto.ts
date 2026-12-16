@@ -13,6 +13,11 @@ export class CreateProductDto {
   @IsNotEmpty()
   name: string;
 
+  @ApiPropertyOptional({ example: '/api/v1/avatar/games/weeklylite_12345.png', description: 'Item logo URL' })
+  @IsOptional()
+  @IsString()
+  iconUrl?: string;
+
   @ApiProperty({ example: 1.25, description: 'Default reseller price (USD)' })
   @IsNumber()
   @IsNotEmpty()
@@ -23,10 +28,25 @@ export class CreateProductDto {
   @IsNumber()
   providerPrice?: number;
 
+  @ApiPropertyOptional({ example: 'FROZENYUKI', description: 'Stock provider: FROZENYUKI | JLA | SORATOPUP_PARTNER' })
+  @IsOptional()
+  @IsString()
+  provider?: string;
+
+  @ApiPropertyOptional({ example: 'ff_my', description: 'Optional per-product provider game code override (e.g. ff_my, ff_sg, smile)' })
+  @IsOptional()
+  @IsString()
+  providerGameCode?: string;
+
   @ApiPropertyOptional({ example: 'provider_item_123' })
   @IsOptional()
   @IsString()
   providerProductId?: string;
+
+  @ApiPropertyOptional({ example: 1, description: 'Slot position where product stays' })
+  @IsOptional()
+  @IsNumber()
+  slot?: number;
 
   @ApiPropertyOptional({ enum: ProductStatus, example: ProductStatus.AVAILABLE })
   @IsOptional()

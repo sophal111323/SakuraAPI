@@ -23,6 +23,16 @@ export class CreateGameDto {
   @IsString()
   iconUrl?: string;
 
+  @ApiPropertyOptional({ example: 'FROZENYUKI', description: 'Default stock provider: FROZENYUKI | JLA' })
+  @IsOptional()
+  @IsString()
+  provider?: string;
+
+  @ApiPropertyOptional({ example: 'hok', description: 'Provider stock API game code (e.g. ml, ff, pubgm, frozenyuki code)' })
+  @IsOptional()
+  @IsString()
+  providerGameCode?: string;
+
   @ApiPropertyOptional({ example: true, description: 'Whether this game requires server / zone ID' })
   @IsOptional()
   @IsBoolean()

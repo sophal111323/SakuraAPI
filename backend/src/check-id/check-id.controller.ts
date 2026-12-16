@@ -19,10 +19,11 @@ import { Bay2GameService } from '../provider/bay2game.service';
 import { CheckIdDto, CheckIdQueryDto } from './dto/check-id.dto';
 import { ResellerApiGuard } from '../auth/guards/reseller-api.guard';
 import { RateLimitGuard } from '../common/rate-limit/rate-limit.guard';
+import { AntiTamperGuard } from '../common/security/anti-tamper.guard';
 
 @ApiTags('Game ID Validation')
 @Controller()
-@UseGuards(ResellerApiGuard, RateLimitGuard)
+@UseGuards(ResellerApiGuard, RateLimitGuard, AntiTamperGuard)
 @ApiBearerAuth('api-key')
 export class CheckIdController {
   constructor(private readonly bay2gameService: Bay2GameService) {}
@@ -47,7 +48,8 @@ export class CheckIdController {
     description: 'Rate limit exceeded (100 req/min)',
   })
   async checkIdPost(@Body() dto: CheckIdDto) {
-    return this.bay2gameService.checkId(dto.game, dto.userid, dto.serverid);
+    const isRefresh = Boolean(dto.refresh === true || dto.refresh === 'true');
+    return this.bay2gameService.checkId(dto.game, dto.userid, dto.serverid, isRefresh);
   }
 
   @Get(['games/check-id', 'check-id'])
@@ -59,12 +61,14 @@ export class CheckIdController {
   @ApiQuery({ name: 'game', example: 'mobile-legends', required: true })
   @ApiQuery({ name: 'userid', example: '12345678', required: true })
   @ApiQuery({ name: 'serverid', example: '1234', required: false })
+  @ApiQuery({ name: 'refresh', example: false, required: false })
   @ApiResponse({
     status: 200,
     description: 'Game Player ID verification outcome',
   })
   async checkIdGet(@Query() query: CheckIdQueryDto) {
-    return this.bay2gameService.checkId(query.game, query.userid, query.serverid);
+    const isRefresh = Boolean(query.refresh === true || query.refresh === 'true');
+    return this.bay2gameService.checkId(query.game, query.userid, query.serverid, isRefresh);
   }
 
   @Get(['games/check-id/categories', 'check-id/categories'])

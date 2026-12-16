@@ -68,45 +68,63 @@ enum TransactionStatus {
 }
 
 model User {
-  id               String      @id @default(uuid())
-  email            String      @unique
-  telegram         String?     @unique
-  telegramId       String?     @unique
-  telegramPhotoUrl String?
-  passwordHash     String
-  name             String
-  role             Role        @default(RESELLER)
-  status           UserStatus  @default(ACTIVE)
-  createdAt        DateTime    @default(now())
-  updatedAt        DateTime    @updatedAt
+  id                String      @id @default(uuid())
+  email             String      @unique
+  googleId          String?     @unique
+  avatarUrl         String?
+  displayName       String?     @map("display_name")
+  username          String?     @unique
+  usernameChangedAt DateTime?   @map("username_changed_at")
+  avatarRemoved     Boolean     @default(false) @map("avatar_removed")
+  telegram          String?     @unique
+  telegramId        String?     @unique
+  telegramPhotoUrl  String?
+  passwordHash      String
+  name              String
+  role              Role        @default(RESELLER)
+  status            UserStatus  @default(ACTIVE)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
 
   reseller     Reseller?
   adminActions AdminAction[]
 
+  @@index([username])
   @@map("users")
 }
 
 model Reseller {
-  id               String         @id @default(uuid())
-  userId           String         @unique
-  companyName      String?
-  telegram         String?
-  telegramId       String?
-  telegramPhotoUrl String?
-  balance          Decimal        @default(0.0000) @db.Decimal(14, 4)
-  currency         String         @default("USD")
-  status           ResellerStatus @default(ACTIVE)
-  pricingTier      String         @default("DEFAULT")
-  markupPercentage Decimal        @default(0.00) @db.Decimal(5, 2)
-  fixedMarkup      Decimal        @default(0.0000) @db.Decimal(10, 4)
-  createdAt        DateTime       @default(now())
-  updatedAt        DateTime       @updatedAt
+  id                String         @id @default(uuid())
+  userId            String         @unique
+  googleId          String?
+  avatarUrl         String?
+  companyName       String?
+  telegram          String?
+  telegramId        BigInt?        @unique
+  telegramChatId    BigInt?        @unique
+  telegramUsername  String?
+  telegramConnected Boolean        @default(false)
+  telegramLinkedAt  DateTime?
+  telegramPhotoUrl  String?
+  balance           Decimal        @default(0.0000) @db.Decimal(14, 4)
+  currency          String         @default("USD")
+  status            ResellerStatus @default(ACTIVE)
+  pricingTier       String         @default("DEFAULT")
+  markupPercentage  Decimal        @default(0.00) @db.Decimal(5, 2)
+  fixedMarkup       Decimal        @default(0.0000) @db.Decimal(10, 4)
+  webhookUrl        String?
+  webhookSecret     String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
 
-  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  apiKeys          ApiKey[]
-  orders           Order[]
-  transactions     BalanceTransaction[]
-  apiLogs          ApiRequestLog[]
+  user                    User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apiKeys                 ApiKey[]
+  orders                  Order[]
+  transactions            BalanceTransaction[]
+  apiLogs                 ApiRequestLog[]
+  verifications           TelegramVerification[]
+  notificationPreferences NotificationPreferences?
+  notifications           NotificationOutbox[]
 
   @@map("resellers")
 }
@@ -138,6 +156,8 @@ model Game {
   name              String
   category          String?
   iconUrl           String?
+  provider          String     @default("FROZENYUKI")
+  providerGameCode  String?
   requiresServerId  Boolean    @default(false)
   serverIdLabel     String?    @default("Server ID")
   playerIdLabel     String?    @default("Player ID")
@@ -159,10 +179,14 @@ model Product {
   gameId            String
   code              String
   name              String
+  iconUrl           String?
+  provider          String        @default("FROZENYUKI")
   providerPrice     Decimal       @db.Decimal(12, 4)
   resellerPrice     Decimal       @db.Decimal(12, 4)
   status            ProductStatus @default(AVAILABLE)
+  providerGameCode  String?
   providerProductId String?
+  slot              Int           @default(1)
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
@@ -172,6 +196,7 @@ model Product {
   @@unique([gameId, code])
   @@index([gameId])
   @@index([code])
+  @@index([slot])
   @@map("products")
 }
 
@@ -182,6 +207,7 @@ model Order {
   resellerOrderId  String?
   gameId           String
   productId        String
+  provider         String      @default("FROZENYUKI")
   playerId         String
   serverId         String?
   amount           Decimal     @db.Decimal(12, 4)
@@ -189,8 +215,13 @@ model Order {
   status           OrderStatus @default(PENDING)
   providerOrderId  String?
   providerResponse Json?
+  telegramMessageId Int?
   failureReason    String?
   ipAddress        String?
+  callbackUrl      String?
+  callbackStatus   String?
+  callbackAttempts Int         @default(0)
+  callbackLastSentAt DateTime?
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
 
@@ -272,4 +303,90 @@ model AdminAction {
   @@index([action])
   @@index([createdAt])
   @@map("admin_actions")
+}
+
+model TelegramVerification {
+  id         String    @id @default(uuid())
+  resellerId String
+  codeHash   String    @unique
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  reseller   Reseller  @relation(fields: [resellerId], references: [id], onDelete: Cascade)
+
+  @@index([resellerId])
+  @@index([expiresAt])
+  @@map("telegram_verifications")
+}
+
+model NotificationPreferences {
+  id         String   @id @default(uuid())
+  resellerId String   @unique
+  orders     Boolean  @default(true)
+  balance    Boolean  @default(true)
+  api        Boolean  @default(true)
+  commission Boolean  @default(true)
+  system     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  reseller   Reseller @relation(fields: [resellerId], references: [id], onDelete: Cascade)
+
+  @@map("notification_preferences")
+}
+
+enum NotificationCategory {
+  ORDERS
+  BALANCE
+  API
+  COMMISSION
+  SYSTEM
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model NotificationOutbox {
+  id          String               @id @default(uuid())
+  resellerId  String
+  category    NotificationCategory
+  title       String
+  message     String               @db.Text
+  editMessageId Int?
+  messageId     Int?
+  status      NotificationStatus   @default(PENDING)
+  attempts    Int                  @default(0)
+  maxAttempts Int                  @default(5)
+  nextRetryAt DateTime?
+  lastError   String?
+  sentAt      DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  reseller    Reseller             @relation(fields: [resellerId], references: [id], onDelete: Cascade)
+
+  @@index([resellerId])
+  @@index([status, nextRetryAt])
+  @@index([createdAt])
+  @@map("notification_outbox")
+}
+
+model PlayerCache {
+  id        String   @id @default(uuid())
+  gameCode  String
+  userId    String
+  serverId  String   @default("")
+  username  String
+  region    String?
+  gameTitle String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([gameCode, userId, serverId])
+  @@index([gameCode, userId])
+  @@map("player_caches")
 }

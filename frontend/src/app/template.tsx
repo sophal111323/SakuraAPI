@@ -1,7 +1,16 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 
 export default function Template({ children }: { children: React.ReactNode }) {
-  return <div className="animate-page-enter">{children}</div>;
+  const [animating, setAnimating] = useState(true);
+
+  return (
+    <div
+      className={animating ? 'animate-page-enter' : undefined}
+      onAnimationEnd={() => setAnimating(false)}
+    >
+      {children}
+    </div>
+  );
 }

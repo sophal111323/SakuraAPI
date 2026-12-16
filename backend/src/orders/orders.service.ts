@@ -4,25 +4,69 @@ import {
   BadRequestException,
   ConflictException,
   Logger,
+  OnApplicationBootstrap,
+  OnApplicationShutdown,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { SoraTopupService } from '../provider/soratopup.service';
+import { SoraTopupPartnerService } from '../provider/soratopup-partner.service';
+import { JlaStoreService } from '../provider/jlastore.service';
+import { ProviderOrderResponse } from '../provider/interfaces/provider.interface';
 import { Bay2GameService } from '../provider/bay2game.service';
 import { BalanceService } from '../balance/balance.service';
+import { ResellerCallbackService } from '../webhooks/reseller-callback.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { formatOrderNotification } from '../notifications/templates/notification-templates';
+import { RedisService } from '../redis/redis.service';
+import { OrderQueueService } from '../queue/order-queue.service';
 import { OrderQueryDto } from './dto/order-query.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
-import { OrderStatus, Prisma } from '@prisma/client';
+import { OrderStatus, Prisma, NotificationCategory } from '@prisma/client';
 
 @Injectable()
-export class OrdersService {
+export class OrdersService implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(OrdersService.name);
+  private pollingTimer: NodeJS.Timeout | null = null;
+  private isPolling = false;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly soraTopupService: SoraTopupService,
+    private readonly soraTopupPartnerService: SoraTopupPartnerService,
+    private readonly jlaStoreService: JlaStoreService,
     private readonly balanceService: BalanceService,
     private readonly bay2gameService: Bay2GameService,
+    private readonly resellerCallbackService: ResellerCallbackService,
+    private readonly notificationsService: NotificationsService,
+    private readonly redisService: RedisService,
+    private readonly orderQueueService: OrderQueueService,
   ) {}
+
+  onApplicationBootstrap() {
+    this.startPendingOrdersPolling();
+  }
+
+  onApplicationShutdown() {
+    if (this.pollingTimer) {
+      clearInterval(this.pollingTimer);
+      this.pollingTimer = null;
+    }
+  }
+
+  startPendingOrdersPolling() {
+    this.logger.log('🌸 Starting automated order fulfillment sync background poller (5s interval)...');
+    this.pollingTimer = setInterval(async () => {
+      if (this.isPolling) return;
+      this.isPolling = true;
+      try {
+        await this.syncPendingOrders();
+      } catch (err: any) {
+        this.logger.error(`Error in automated order sync poller: ${err.message}`);
+      } finally {
+        this.isPolling = false;
+      }
+    }, 5000);
+  }
 
   /**
    * Normalizes game aliases to standard SakuraAPI database game codes
@@ -35,6 +79,11 @@ export class OrdersService {
       'mobile_legends': 'mobile-legends',
       'mobilelegends': 'mobile-legends',
       'mobile-legends': 'mobile-legends',
+      'fflikes': 'free-fire-likes',
+      'ff-likes': 'free-fire-likes',
+      'freefirelikes': 'free-fire-likes',
+      'free-fire-likes': 'free-fire-likes',
+      'freefire-likes': 'free-fire-likes',
       'freefire': 'free-fire',
       'free_fire': 'free-fire',
       'free-fire': 'free-fire',
@@ -51,8 +100,53 @@ export class OrdersService {
       'honor_of_kings': 'honor-of-kings',
       'honor-of-kings': 'honor-of-kings',
       'valorant': 'valorant',
+      'roblox': 'roblox',
+      'robux': 'roblox',
     };
     return map[c] || c;
+  }
+
+  private extractVoucherCode(data: any): string | null {
+    if (!data) return null;
+    if (typeof data === 'string') return data;
+
+    // Check direct properties
+    const direct =
+      data.code ||
+      data.voucher ||
+      data.voucher_code ||
+      data.voucherCode ||
+      data.pin ||
+      data.serial ||
+      data.card_code ||
+      data.cardCode ||
+      data.gift_code ||
+      data.giftCode ||
+      data.card ||
+      data.item_code;
+    if (direct) {
+      if (typeof direct === 'string') return direct;
+      if (typeof direct === 'object' && direct.code) return direct.code;
+    }
+
+    // Check nested in .data
+    if (data.data) {
+      const nested = this.extractVoucherCode(data.data);
+      if (nested) return nested;
+    }
+
+    // Check sync_result if exists
+    if (data.sync_result) {
+      const nestedSync = this.extractVoucherCode(data.sync_result);
+      if (nestedSync) return nestedSync;
+    }
+
+    // Check if data is array
+    if (Array.isArray(data) && data.length > 0) {
+      return this.extractVoucherCode(data[0]);
+    }
+
+    return null;
   }
 
   /**
@@ -61,9 +155,9 @@ export class OrdersService {
    */
   async createOrder(resellerId: string, dto: CreateOrderDto, ipAddress?: string) {
     const rawGame = (dto.game || '').trim();
-    const rawProduct = (dto.product || '').trim();
-    const cleanPlayerId = (dto.player_id || '').trim();
-    const cleanServerId = dto.server_id ? dto.server_id.trim() : null;
+    const rawProduct = (dto.product || dto.product_code || '').trim();
+    let cleanPlayerId = (dto.player_id || dto.userid || '').trim();
+    const cleanServerId = (dto.server_id || dto.serverid) ? (dto.server_id || dto.serverid)!.trim() : null;
     const cleanResellerOrderId = dto.reseller_order_id ? dto.reseller_order_id.trim() : null;
 
     // 1. Strict Game Code & Codegame Validation
@@ -90,8 +184,15 @@ export class OrdersService {
       throw new BadRequestException(`Game '${dto.game}' is invalid or inactive`);
     }
 
+    const isRobux =
+      game.code === 'roblox' ||
+      game.code === 'robux' ||
+      game.providerGameCode === 'robux';
+
     // 2. Strict Player ID & Server ID Format Validation
-    if (!cleanPlayerId || cleanPlayerId.length < 3 || cleanPlayerId.length > 64) {
+    if (!cleanPlayerId && isRobux) {
+      cleanPlayerId = 'REDEEM-CODE';
+    } else if (!cleanPlayerId || cleanPlayerId.length < 3 || cleanPlayerId.length > 64) {
       throw new BadRequestException({
         code: 'INVALID_PLAYER_ID',
         message: 'Player ID (User ID) is required and must be between 3 and 64 characters',
@@ -122,6 +223,7 @@ export class OrdersService {
           { code: cleanProductLower },
           { code: cleanProductLower.replace(/_/g, '-') },
           { code: cleanProductLower.replace(/-/g, '_') },
+          { providerProductId: cleanProductLower },
           { id: rawProduct },
         ],
       },
@@ -181,37 +283,45 @@ export class OrdersService {
 
     // 7. Pre-flight Target Player Account Verification (Prevents sending orders to non-existent IDs)
     let verifiedPlayerName: string | null = null;
-    try {
-      const idCheck = await this.bay2gameService.checkId(
-        game.code,
-        cleanPlayerId,
-        cleanServerId || undefined,
-      );
+    if (!isRobux) {
+      try {
+        const idCheck = await this.bay2gameService.checkId(
+          game.code,
+          cleanPlayerId,
+          cleanServerId || undefined,
+        );
 
-      // If validator explicitly confirmed player ID does NOT exist on game server
-      if (
-        idCheck &&
-        idCheck.valid === false &&
-        idCheck.message &&
-        !idCheck.message.toLowerCase().includes('timeout') &&
-        !idCheck.message.toLowerCase().includes('gateway')
-      ) {
-        throw new BadRequestException({
-          code: 'PLAYER_VERIFICATION_FAILED',
-          message: `Player ID '${cleanPlayerId}'${cleanServerId ? ' (Zone ' + cleanServerId + ')' : ''} was verified as INVALID or NOT FOUND for ${game.name}. Order rejected to protect your balance.`,
-          details: idCheck.message,
-        });
-      }
+        // If validator explicitly confirmed player ID does NOT exist on game server
+        if (
+          idCheck &&
+          idCheck.valid === false &&
+          idCheck.message &&
+          !idCheck.message.toLowerCase().includes('timeout') &&
+          !idCheck.message.toLowerCase().includes('gateway') &&
+          !idCheck.message.toLowerCase().includes('whitelist') &&
+          !idCheck.message.toLowerCase().includes('ip') &&
+          !idCheck.message.toLowerCase().includes('invalid game') &&
+          !idCheck.message.toLowerCase().includes('game code') &&
+          !idCheck.message.toLowerCase().includes('game is inactive') &&
+          !idCheck.message.toLowerCase().includes('not supported')
+        ) {
+          throw new BadRequestException({
+            code: 'PLAYER_VERIFICATION_FAILED',
+            message: `Player ID '${cleanPlayerId}'${cleanServerId ? ' (Zone ' + cleanServerId + ')' : ''} was verified as INVALID or NOT FOUND for ${game.name}. Order rejected to protect your balance.`,
+            details: idCheck.message,
+          });
+        }
 
-      if (idCheck?.valid && idCheck.username) {
-        verifiedPlayerName = idCheck.username;
-        this.logger.log(`✓ Verified target player: ${verifiedPlayerName} (${cleanPlayerId})`);
+        if (idCheck?.valid && idCheck.username) {
+          verifiedPlayerName = idCheck.username;
+          this.logger.log(`✓ Verified target player: ${verifiedPlayerName} (${cleanPlayerId})`);
+        }
+      } catch (err: any) {
+        if (err instanceof BadRequestException) {
+          throw err;
+        }
+        this.logger.warn(`⚠️ Pre-order player ID validation warning: ${err.message}`);
       }
-    } catch (err: any) {
-      if (err instanceof BadRequestException) {
-        throw err;
-      }
-      this.logger.warn(`⚠️ Pre-order player ID validation warning: ${err.message}`);
     }
 
     // 8. Generate Unique SakuraAPI Order Number
@@ -219,25 +329,20 @@ export class OrdersService {
     const randSuffix = Math.floor(100000 + Math.random() * 900000);
     const orderNumber = `SK-${datePrefix}-${randSuffix}`;
 
-    // 9. Step 1: Transactionally deduct balance and create initial PENDING order
+    // 9. Step 1: Transactionally create initial PENDING order and deduct balance
     const createdOrder = await this.prisma.$transaction(async (tx) => {
-      // Deduct balance atomically
-      await this.balanceService.deductBalanceForOrder(
-        tx,
-        resellerId,
-        finalAmount,
-        orderNumber,
-        `Top-up for ${game.name} - ${product.name}${verifiedPlayerName ? ` (${verifiedPlayerName})` : ''}`,
-      );
+      // Determine target provider: product level setting takes priority over game default
+      const selectedProvider = (product.provider || game.provider || 'FROZENYUKI').toUpperCase();
 
-      // Create order
-      return tx.order.create({
+      // Create order first
+      const newOrder = await tx.order.create({
         data: {
           orderNumber,
           resellerId,
           resellerOrderId: cleanResellerOrderId,
           gameId: game.id,
           productId: product.id,
+          provider: selectedProvider,
           playerId: cleanPlayerId,
           serverId: cleanServerId,
           amount: finalAmount,
@@ -245,26 +350,123 @@ export class OrdersService {
           status: OrderStatus.PENDING,
           providerResponse: verifiedPlayerName ? { verified_username: verifiedPlayerName } : {},
           ipAddress,
+          callbackUrl: dto.callback_url?.trim() || reseller.webhookUrl || null,
         },
         include: {
           game: true,
           product: true,
         },
       });
+
+      // Deduct balance atomically and link to newOrder.id
+      await this.balanceService.deductBalanceForOrder(
+        tx,
+        resellerId,
+        finalAmount,
+        newOrder.id,
+        `Top-up for ${game.name} - ${product.name}${verifiedPlayerName ? ` (${verifiedPlayerName})` : ''} [${orderNumber}]`,
+      );
+
+      return newOrder;
     });
 
-    this.logger.log(`🌸 Created verified order ${createdOrder.orderNumber} for reseller ${resellerId}`);
+    this.logger.log(`🌸 Created verified order ${createdOrder.orderNumber} for reseller ${resellerId} (Provider: ${createdOrder.provider})`);
 
-    // 10. Step 2: Dispatch order to upstream SoraTopup API
-    const providerResult = await this.soraTopupService.createTopupOrder({
-      gameCode: game.code,
-      productCode: product.providerProductId || product.code,
-      playerId: cleanPlayerId,
-      serverId: cleanServerId || undefined,
-      partnerOrderId: createdOrder.orderNumber,
-    });
+    // 10. Step 2: Dispatch order to upstream provider stock API (FrozenYuki, JLASTORE, or SoraPartner)
+    const providerGameCode =
+      product.providerGameCode?.trim() || game.providerGameCode?.trim() || game.code;
+    const providerProductCode = product.providerProductId?.trim() || product.code;
 
-    this.logger.log(`🌸 SoraTopup response for ${createdOrder.orderNumber}: ${providerResult.status}`);
+    // Fast-path: Enqueue to BullMQ for asynchronous worker fulfillment (< 30ms response)
+    if (!isRobux && this.orderQueueService.isReady()) {
+      await this.orderQueueService.addOrderDispatchJob({
+        orderId: createdOrder.id,
+        orderNumber: createdOrder.orderNumber,
+        resellerId,
+        resellerOrderId: createdOrder.resellerOrderId,
+        gameId: game.id,
+        gameCode: game.code,
+        gameName: game.name,
+        providerGameCode,
+        productId: product.id,
+        productCode: product.code,
+        productName: product.name,
+        providerProductId: providerProductCode,
+        provider: createdOrder.provider,
+        playerId: cleanPlayerId,
+        serverId: cleanServerId,
+        finalAmount,
+        currentBalance,
+        verifiedPlayerName,
+        isRobux: false,
+        callbackUrl: createdOrder.callbackUrl,
+        createdAt: createdOrder.createdAt.toISOString(),
+      });
+
+      return {
+        order_id: createdOrder.orderNumber,
+        reseller_order_id: createdOrder.resellerOrderId,
+        status: 'PROCESSING',
+        game: game.name,
+        product: product.name,
+        player_id: createdOrder.playerId,
+        player_name: verifiedPlayerName,
+        server_id: createdOrder.serverId,
+        amount: finalAmount.toFixed(2),
+        currency: 'USD',
+        message: 'Order created and queued for automated fulfillment',
+        queued: true,
+        created_at: createdOrder.createdAt,
+      };
+    }
+
+    let providerResult: ProviderOrderResponse;
+    if (createdOrder.provider === 'JLA') {
+      this.logger.log(`🌸 Dispatching order ${createdOrder.orderNumber} to JLASTORE`);
+      providerResult = await this.jlaStoreService.createTopupOrder({
+        gameCode: providerGameCode,
+        productCode: providerProductCode,
+        playerId: cleanPlayerId,
+        serverId: cleanServerId || undefined,
+        partnerOrderId: createdOrder.orderNumber,
+      });
+    } else if (createdOrder.provider === 'SORATOPUP_PARTNER') {
+      this.logger.log(`🚀 Dispatching order ${createdOrder.orderNumber} to SoraPartner`);
+      providerResult = await this.soraTopupPartnerService.createTopupOrder({
+        gameCode: providerGameCode,
+        productCode: providerProductCode,
+        playerId: cleanPlayerId,
+        serverId: cleanServerId || undefined,
+        partnerOrderId: createdOrder.orderNumber,
+      });
+    } else {
+      this.logger.log(`🌸 Dispatching order ${createdOrder.orderNumber} to FrozenYuki`);
+      providerResult = await this.soraTopupService.createTopupOrder({
+        gameCode: providerGameCode,
+        productCode: providerProductCode,
+        playerId: cleanPlayerId,
+        serverId: cleanServerId || undefined,
+        partnerOrderId: createdOrder.orderNumber,
+      });
+    }
+
+    this.logger.log(`🌸 Provider [${createdOrder.provider}] response for ${createdOrder.orderNumber}: ${providerResult.status}`);
+
+    // For Robux / digital gift codes, wait briefly (~2.5s) for upstream code generation so reseller receives the code immediately in initial response
+    if (isRobux && providerResult.status === 'PENDING' && providerResult.providerOrderId) {
+      await new Promise((r) => setTimeout(r, 2500));
+      const quickCheck = await this.soraTopupService.checkOrderStatus(
+        providerResult.providerOrderId,
+        true,
+      );
+      if (quickCheck.status === 'SUCCESS') {
+        providerResult.status = 'SUCCESS';
+        if (quickCheck.rawData) {
+          providerResult.rawData = quickCheck.rawData;
+        }
+        this.logger.log(`🌸 Quick check succeeded for ${createdOrder.orderNumber}: code obtained immediately`);
+      }
+    }
 
     // 11. Step 3: Handle provider outcome
     if (providerResult.status === 'SUCCESS') {
@@ -280,6 +482,36 @@ export class OrdersService {
         },
       });
 
+      // Dispatch outbound callback to reseller
+      this.resellerCallbackService.dispatchOrderCallback(createdOrder.id).catch((err) => {
+        this.logger.warn(`Failed outbound callback to reseller: ${err.message}`);
+      });
+
+      // Strict Reseller Isolation: deliver Telegram alert to reseller (Quote card)
+      const voucherCode = this.extractVoucherCode(providerResult.rawData);
+      this.notificationsService
+        .sendOrUpdateOrderNotification({
+          orderId: createdOrder.id,
+          type: 'SUCCESS',
+          orderNumber: createdOrder.orderNumber,
+          resellerId,
+          gameName: game.name,
+          productName: product.name,
+          playerId: createdOrder.playerId,
+          serverZone: createdOrder.serverId || undefined,
+          amount: finalAmount,
+          playerName: verifiedPlayerName || undefined,
+          resellerName: reseller.companyName || undefined,
+          voucherCode: voucherCode || undefined,
+          previousBalance: currentBalance,
+          newBalance: currentBalance - finalAmount,
+          createdAt: createdOrder.createdAt,
+          updatedAt: new Date(),
+        })
+        .catch((err) => {
+          this.logger.warn(`Failed to send order notification for ${createdOrder.orderNumber}: ${err.message}`);
+        });
+
       return {
         order_id: createdOrder.orderNumber,
         reseller_order_id: createdOrder.resellerOrderId,
@@ -292,6 +524,9 @@ export class OrdersService {
         amount: finalAmount.toFixed(2),
         currency: 'USD',
         provider_order_id: providerResult.providerOrderId,
+        voucher_code: voucherCode || undefined,
+        code: voucherCode || undefined,
+        voucher: providerResult.rawData || undefined,
         created_at: createdOrder.createdAt,
       };
     } else if (providerResult.status === 'PENDING') {
@@ -307,6 +542,30 @@ export class OrdersService {
         },
       });
 
+      // Strict Reseller Isolation: deliver Telegram alert (PROCESSING Quote card)
+      const voucherCode = this.extractVoucherCode(providerResult.rawData);
+      this.notificationsService
+        .sendOrUpdateOrderNotification({
+          orderId: createdOrder.id,
+          type: 'PROCESSING',
+          orderNumber: createdOrder.orderNumber,
+          resellerId,
+          gameName: game.name,
+          productName: product.name,
+          playerId: createdOrder.playerId,
+          serverZone: createdOrder.serverId || undefined,
+          amount: finalAmount,
+          playerName: verifiedPlayerName || undefined,
+          resellerName: reseller.companyName || undefined,
+          voucherCode: voucherCode || undefined,
+          previousBalance: currentBalance,
+          newBalance: currentBalance - finalAmount,
+          createdAt: createdOrder.createdAt,
+        })
+        .catch((err) => {
+          this.logger.warn(`Failed to send processing notification for ${createdOrder.orderNumber}: ${err.message}`);
+        });
+
       return {
         order_id: createdOrder.orderNumber,
         reseller_order_id: createdOrder.resellerOrderId,
@@ -319,6 +578,8 @@ export class OrdersService {
         amount: finalAmount.toFixed(2),
         currency: 'USD',
         provider_order_id: providerResult.providerOrderId,
+        voucher_code: voucherCode || undefined,
+        code: voucherCode || undefined,
         message: 'Order received and is processing by upstream provider',
         created_at: createdOrder.createdAt,
       };
@@ -348,6 +609,35 @@ export class OrdersService {
         });
       });
 
+      // Dispatch outbound callback to reseller for failed order
+      this.resellerCallbackService.dispatchOrderCallback(createdOrder.id).catch((err) => {
+        this.logger.warn(`Failed outbound callback to reseller: ${err.message}`);
+      });
+
+      // Strict Reseller Isolation: deliver Telegram alert (REFUNDED Quote card)
+      this.notificationsService
+        .sendOrUpdateOrderNotification({
+          orderId: createdOrder.id,
+          type: 'REFUNDED',
+          orderNumber: createdOrder.orderNumber,
+          resellerId,
+          gameName: game.name,
+          productName: product.name,
+          playerId: createdOrder.playerId,
+          serverZone: createdOrder.serverId || undefined,
+          amount: finalAmount,
+          reason: providerResult.message || 'Provider top-up rejected',
+          playerName: verifiedPlayerName || undefined,
+          resellerName: reseller.companyName || undefined,
+          previousBalance: currentBalance - finalAmount,
+          newBalance: currentBalance,
+          createdAt: createdOrder.createdAt,
+          updatedAt: new Date(),
+        })
+        .catch((err) => {
+          this.logger.warn(`Failed to send failed notification for ${createdOrder.orderNumber}: ${err.message}`);
+        });
+
       return {
         order_id: createdOrder.orderNumber,
         reseller_order_id: createdOrder.resellerOrderId,
@@ -362,50 +652,201 @@ export class OrdersService {
   }
 
   /**
-   * Sync and verify status of pending orders with SoraTopup
+   * Sync and verify status of pending orders with Upstream Providers (SoraTopup / JLASTORE)
    */
+  async getQueueStats() {
+    return this.orderQueueService.getQueueStats();
+  }
+
   async syncPendingOrders() {
     const pendingOrders = await this.prisma.order.findMany({
       where: {
         status: { in: [OrderStatus.PENDING, OrderStatus.PROCESSING] },
         providerOrderId: { not: null },
       },
-      take: 20,
+      include: {
+        product: {
+          include: {
+            game: true,
+          },
+        },
+        reseller: true,
+      },
+      take: 100,
+      orderBy: { createdAt: 'desc' },
     });
 
+    if (pendingOrders.length === 0) {
+      return { syncedCount: 0, details: [] };
+    }
+
     const results = [];
+    const now = Date.now();
 
     for (const order of pendingOrders) {
-      if (!order.providerOrderId) continue;
-
       try {
-        const check = await this.soraTopupService.checkOrderStatus(order.providerOrderId);
+        // Allow at least 3 seconds after creation before polling upstream
+        const orderAgeMs = now - new Date(order.createdAt).getTime();
+        if (orderAgeMs < 3000) {
+          continue;
+        }
 
-        if (check.status === 'SUCCESS') {
+        // 1. Check if provider response already recorded a successful fulfillment (e.g. from JLASTORE instant confirmation)
+        const resp: any = order.providerResponse;
+        const respStatus = String(resp?.status || resp?.event || '').toLowerCase();
+        if (respStatus === 'success' || respStatus === 'completed' || respStatus === 'done') {
           await this.prisma.order.update({
             where: { id: order.id },
             data: { status: OrderStatus.SUCCESS },
           });
-          results.push({ orderId: order.orderNumber, status: 'SUCCESS' });
-        } else if (check.status === 'FAILED') {
-          // Refund
-          await this.prisma.$transaction(async (tx) => {
-            await this.balanceService.refundBalanceForOrder(
-              tx,
-              order.resellerId,
-              order.amount,
-              order.id,
-              check.message || 'Status sync marked failed',
-            );
-            await tx.order.update({
+          results.push({ orderId: order.orderNumber, status: 'SUCCESS', provider: order.provider });
+          this.logger.log(`✓ Status sync: updated order ${order.orderNumber} to SUCCESS based on provider response`);
+
+          // Strict Reseller Isolation: edit Telegram alert in place to SUCCESS
+          const verifiedName = (order.providerResponse as any)?.verified_username;
+          const currentBal = Number(order.reseller?.balance || 0);
+          const ordAmt = Number(order.amount);
+          const voucherCode = this.extractVoucherCode(order.providerResponse);
+
+          this.notificationsService
+            .sendOrUpdateOrderNotification({
+              orderId: order.id,
+              type: 'SUCCESS',
+              orderNumber: order.orderNumber,
+              resellerId: order.resellerId,
+              gameName: order.product?.game?.name,
+              productName: order.product?.name,
+              playerId: order.playerId,
+              serverZone: order.serverId || undefined,
+              amount: ordAmt,
+              playerName: verifiedName,
+              resellerName: order.reseller?.companyName,
+              voucherCode: voucherCode || undefined,
+              previousBalance: currentBal + ordAmt,
+              newBalance: currentBal,
+              createdAt: order.createdAt,
+              updatedAt: new Date(),
+            })
+            .catch(() => {});
+
+          // Outbound callback to reseller
+          this.resellerCallbackService.dispatchOrderCallback(order.id).catch((err) => {
+            this.logger.warn(`Failed outbound callback to reseller for ${order.orderNumber}: ${err.message}`);
+          });
+          continue;
+        }
+
+        // 2. SoraPartner / SoraTopup (FrozenYuki) Order Status Check
+        if (order.providerOrderId && order.provider !== 'JLA') {
+          const isRobux = order.product?.game?.code === 'roblox' || order.product?.game?.providerGameCode === 'robux';
+          const check =
+            order.provider === 'SORATOPUP_PARTNER'
+              ? await this.soraTopupPartnerService.checkOrderStatus(order.providerOrderId || order.orderNumber)
+              : await this.soraTopupService.checkOrderStatus(order.providerOrderId, isRobux);
+
+          if (check.status === 'SUCCESS') {
+            await this.prisma.order.update({
               where: { id: order.id },
               data: {
-                status: OrderStatus.FAILED,
-                failureReason: check.message || 'Failed upon status sync',
+                status: OrderStatus.SUCCESS,
+                providerResponse: {
+                  ...(typeof order.providerResponse === 'object' && order.providerResponse ? order.providerResponse : {}),
+                  sync_result: check.rawData || check,
+                  sync_at: new Date().toISOString(),
+                },
               },
             });
-          });
-          results.push({ orderId: order.orderNumber, status: 'FAILED_REFUNDED' });
+            results.push({ orderId: order.orderNumber, status: 'SUCCESS', provider: order.provider });
+            this.logger.log(`✓ Status sync: updated SoraTopup order ${order.orderNumber} (${order.providerOrderId}) to SUCCESS`);
+
+            // Strict Reseller Isolation: edit Telegram alert in place to SUCCESS
+            const verifiedName = (order.providerResponse as any)?.verified_username;
+            const currentBal = Number(order.reseller?.balance || 0);
+            const ordAmt = Number(order.amount);
+            const voucherCode = this.extractVoucherCode(check.rawData) || this.extractVoucherCode(order.providerResponse);
+
+            this.notificationsService
+              .sendOrUpdateOrderNotification({
+                orderId: order.id,
+                type: 'SUCCESS',
+                orderNumber: order.orderNumber,
+                resellerId: order.resellerId,
+                gameName: order.product?.game?.name,
+                productName: order.product?.name,
+                playerId: order.playerId,
+                serverZone: order.serverId || undefined,
+                amount: ordAmt,
+                playerName: verifiedName,
+                resellerName: order.reseller?.companyName,
+                voucherCode: voucherCode || undefined,
+                previousBalance: currentBal + ordAmt,
+                newBalance: currentBal,
+                createdAt: order.createdAt,
+                updatedAt: new Date(),
+              })
+              .catch(() => {});
+
+            // Outbound callback to reseller
+            this.resellerCallbackService.dispatchOrderCallback(order.id).catch((err) => {
+              this.logger.warn(`Failed outbound callback to reseller for ${order.orderNumber}: ${err.message}`);
+            });
+          } else if (check.status === 'FAILED') {
+            // Refund
+            await this.prisma.$transaction(async (tx) => {
+              await this.balanceService.refundBalanceForOrder(
+                tx,
+                order.resellerId,
+                Number(order.amount),
+                order.id,
+                check.message || 'Status sync marked failed by upstream provider',
+              );
+              await tx.order.update({
+                where: { id: order.id },
+                data: {
+                  status: OrderStatus.FAILED,
+                  failureReason: check.message || 'Failed upon status sync',
+                  providerResponse: {
+                    ...(typeof order.providerResponse === 'object' && order.providerResponse ? order.providerResponse : {}),
+                    sync_result: check.rawData || check,
+                    sync_at: new Date().toISOString(),
+                  },
+                },
+              });
+            });
+            results.push({ orderId: order.orderNumber, status: 'FAILED_REFUNDED', provider: order.provider });
+            this.logger.log(`✓ Status sync: refunded and updated order ${order.orderNumber} to FAILED`);
+
+            // Strict Reseller Isolation: edit Telegram alert in place to REFUNDED
+            const verifiedName = (order.providerResponse as any)?.verified_username;
+            const currentBal = Number(order.reseller?.balance || 0);
+            const ordAmt = Number(order.amount);
+
+            this.notificationsService
+              .sendOrUpdateOrderNotification({
+                orderId: order.id,
+                type: 'REFUNDED',
+                orderNumber: order.orderNumber,
+                resellerId: order.resellerId,
+                gameName: order.product?.game?.name,
+                productName: order.product?.name,
+                playerId: order.playerId,
+                serverZone: order.serverId || undefined,
+                amount: ordAmt,
+                reason: check.message || 'Upstream provider rejected fulfillment',
+                playerName: verifiedName,
+                resellerName: order.reseller?.companyName,
+                previousBalance: currentBal,
+                newBalance: currentBal + ordAmt,
+                createdAt: order.createdAt,
+                updatedAt: new Date(),
+              })
+              .catch(() => {});
+
+            // Outbound callback to reseller
+            this.resellerCallbackService.dispatchOrderCallback(order.id).catch((err) => {
+              this.logger.warn(`Failed outbound callback to reseller for ${order.orderNumber}: ${err.message}`);
+            });
+          }
         }
       } catch (err: any) {
         this.logger.error(`Error syncing order ${order.orderNumber}: ${err.message}`);
@@ -431,6 +872,53 @@ export class OrdersService {
       where.status = query.status;
     }
 
+    if (query.product && query.product !== 'ALL') {
+      const p = query.product.trim();
+      where.product = {
+        OR: [
+          { name: { equals: p, mode: 'insensitive' } },
+          { code: { equals: p, mode: 'insensitive' } },
+        ],
+      };
+    }
+
+    if (query.game && query.game !== 'ALL') {
+      const g = query.game.trim();
+      where.game = {
+        OR: [
+          { name: { equals: g, mode: 'insensitive' } },
+          { code: { equals: g, mode: 'insensitive' } },
+        ],
+      };
+    }
+
+    if (query.dateRange && query.dateRange !== 'all') {
+      const now = new Date();
+      if (query.dateRange === 'today') {
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+        where.createdAt = { gte: start };
+      } else if (query.dateRange === 'yesterday') {
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
+        const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
+        where.createdAt = { gte: start, lte: end };
+      } else if (query.dateRange === '7days') {
+        const start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        where.createdAt = { gte: start };
+      } else if (query.dateRange === '30days') {
+        const start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        where.createdAt = { gte: start };
+      }
+    } else if (query.startDate || query.endDate) {
+      const dateFilter: Prisma.DateTimeFilter = {};
+      if (query.startDate) dateFilter.gte = new Date(query.startDate);
+      if (query.endDate) {
+        const end = new Date(query.endDate);
+        end.setHours(23, 59, 59, 999);
+        dateFilter.lte = end;
+      }
+      where.createdAt = dateFilter;
+    }
+
     if (query.search) {
       const s = query.search.trim();
       where.OR = [
@@ -442,7 +930,7 @@ export class OrdersService {
       ];
     }
 
-    const [total, orders] = await Promise.all([
+    const [total, orders, distinctProducts, filteredAgg] = await Promise.all([
       this.prisma.order.count({ where }),
       this.prisma.order.findMany({
         where,
@@ -458,26 +946,55 @@ export class OrdersService {
           },
         },
       }),
+      this.prisma.order.findMany({
+        where: { resellerId },
+        select: {
+          product: { select: { id: true, name: true, code: true } },
+          game: { select: { name: true, code: true } },
+        },
+        distinct: ['productId'],
+      }),
+      this.prisma.order.aggregate({
+        where: { ...where, status: 'SUCCESS' },
+        _sum: { amount: true },
+        _count: { id: true },
+      }),
     ]);
 
     return {
-      items: orders.map((o) => ({
-        id: o.id,
-        orderNumber: o.orderNumber,
-        resellerOrderId: o.resellerOrderId,
-        game: o.game.name,
-        gameCode: o.game.code,
-        gameIcon: o.game.iconUrl,
-        product: o.product.name,
-        productCode: o.product.code,
-        playerId: o.playerId,
-        serverId: o.serverId,
-        amount: o.amount.toString(),
-        status: o.status,
-        failureReason: o.failureReason,
-        createdAt: o.createdAt,
-        updatedAt: o.updatedAt,
+      items: orders.map((o) => {
+        const voucherCode = this.extractVoucherCode(o.providerResponse);
+        return {
+          id: o.id,
+          orderNumber: o.orderNumber,
+          resellerOrderId: o.resellerOrderId,
+          game: o.game.name,
+          gameCode: o.game.code,
+          gameIcon: o.game.iconUrl,
+          product: o.product.name,
+          productCode: o.product.code,
+          playerId: o.playerId,
+          serverId: o.serverId,
+          amount: o.amount.toString(),
+          status: o.status,
+          voucher_code: voucherCode || undefined,
+          code: voucherCode || undefined,
+          failureReason: o.failureReason,
+          createdAt: o.createdAt,
+          updatedAt: o.updatedAt,
+        };
+      }),
+      packages: distinctProducts.map((d) => ({
+        name: d.product.name,
+        code: d.product.code,
+        game: d.game.name,
+        gameCode: d.game.code,
       })),
+      filteredMetrics: {
+        totalOrders: total,
+        successfulOrders: filteredAgg._count.id || 0,
+        totalSpent: (filteredAgg._sum.amount || new Prisma.Decimal(0)).toString(),
+      },
       pagination: {
         page,
         limit,
@@ -516,6 +1033,8 @@ export class OrdersService {
       throw new NotFoundException(`Order '${orderId}' not found`);
     }
 
+    const voucherCode = this.extractVoucherCode(order.providerResponse);
+
     return {
       id: order.id,
       orderNumber: order.orderNumber,
@@ -537,6 +1056,8 @@ export class OrdersService {
       },
       amount: order.amount.toString(),
       status: order.status,
+      voucher_code: voucherCode || undefined,
+      code: voucherCode || undefined,
       failureReason: order.failureReason,
       createdAt: order.createdAt,
       updatedAt: order.updatedAt,

@@ -15,17 +15,22 @@ import { OrderQueryDto } from './dto/order-query.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { ResellerApiGuard } from '../auth/guards/reseller-api.guard';
 import { RateLimitGuard } from '../common/rate-limit/rate-limit.guard';
+import { RateLimit } from '../common/rate-limit/rate-limit.decorator';
+import { AntiTamperGuard } from '../common/security/anti-tamper.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
 @ApiTags('Orders')
 @Controller('orders')
-@UseGuards(ResellerApiGuard, RateLimitGuard)
+@UseGuards(ResellerApiGuard, RateLimitGuard, AntiTamperGuard)
 @ApiBearerAuth('api-key')
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
   @Post()
-  @ApiOperation({ summary: 'Create automated game top-up order via API key or session' })
+  @RateLimit({ limit: 20, ttl: 1, prefix: 'order' })
+  @ApiOperation({
+    summary: 'Create automated game top-up order via API key or session (Rate Limit: 20 req/s)',
+  })
   @ApiResponse({ status: 201, description: 'Order created and processed with SoraTopup' })
   @ApiResponse({ status: 400, description: 'Validation error or invalid player/server' })
   @ApiResponse({ status: 402, description: 'Insufficient reseller balance' })
@@ -47,6 +52,13 @@ export class OrdersController {
   @ApiResponse({ status: 200, description: 'Pending orders checked and updated' })
   async syncOrders() {
     return this.ordersService.syncPendingOrders();
+  }
+
+  @Get('queue/stats')
+  @ApiOperation({ summary: 'Get BullMQ order queue metrics' })
+  @ApiResponse({ status: 200, description: 'Queue metrics (waiting, active, completed, failed)' })
+  async getQueueStats() {
+    return this.ordersService.getQueueStats();
   }
 
   @Get()

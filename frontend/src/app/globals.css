@@ -2,22 +2,107 @@
 
 @layer base {
   :root {
+    --font-kantumruy: 'Kantumruy Pro';
+    --font-inter: 'Inter';
+    --primary: #7C3AED;
+    --secondary: #A78BFA;
+    --accent: #C084FC;
+    --bg-main: #F8F7FF;
+    --card-bg: #FFFFFF;
+    --border-soft: #EDE9FE;
+    --text-main: #1E1B4B;
+    --text-secondary: #85839A;
+    --success: #10B981;
+    --warning: #F59E0B;
+    --danger: #EF4444;
+    --info: #3B82F6;
+
+    /* Legacy variables preserved for backward compatibility */
     --bg-dark: #0b0914;
     --card-dark: #131022;
     --card-border: #261f43;
-    --primary-purple: #8b5cf6;
-    --primary-purple-hover: #7c3aed;
-    --accent-sakura: #f472b6;
+    --primary-purple: #7C3AED;
+    --primary-purple-hover: #6D28D9;
+    --accent-sakura: #C084FC;
+  }
+
+  html[data-theme="dark"] {
+    --bg-main: #0F0B1E;
+    --card-bg: #18132E;
+    --border-soft: #2E2552;
+    --text-main: #F5F3FF;
+    --text-secondary: #A59EC4;
   }
 }
 
+html,
 body {
-  background-color: #0b0914;
-  color: #f1f0f7;
-  font-family: var(--font-kantumruy), 'Kantumruy Pro', 'Kantumruy', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: var(--bg-main);
+  color: var(--text-main);
+  font-family: var(--font-inter), var(--font-kantumruy), 'Inter', 'Kantumruy Pro', 'Battambang', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+/* Prevent iOS Safari from auto-zooming into inputs when focused on mobile devices */
+@media screen and (max-width: 768px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Dark theme adaptive overrides for dashboard surfaces */
+html[data-theme="dark"] .sakura-page-bg {
+  background-color: #0F0B1E !important;
+  color: #F5F3FF !important;
+}
+
+html[data-theme="dark"] .sakura-header {
+  background-color: rgba(24, 19, 46, 0.88) !important;
+  border-color: #2E2552 !important;
+}
+
+html[data-theme="dark"] .sakura-card {
+  background-color: rgba(24, 19, 46, 0.94) !important;
+  border-color: #2E2552 !important;
+  box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.45) !important;
+}
+
+html[data-theme="dark"] .sakura-subcard {
+  background-color: #130F26 !important;
+  border-color: #2E2552 !important;
+}
+
+html[data-theme="dark"] .sakura-text-main {
+  color: #F5F3FF !important;
+}
+
+html[data-theme="dark"] .sakura-text-muted {
+  color: #A59EC4 !important;
+}
+
+html[data-theme="dark"] .sakura-divider {
+  border-color: #2E2552 !important;
+}
+
+html[data-theme="dark"] .sakura-bottom-nav {
+  background-color: rgba(20, 15, 38, 0.94) !important;
+  border-color: #2E2552 !important;
+}
+
+.font-num {
+  font-family: var(--font-inter), 'Inter', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Custom Scrollbar */
@@ -26,14 +111,14 @@ body {
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #0b0914;
+  background: #F8F7FF;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2a2249;
-  border-radius: 4px;
+  background: #DDD6FE;
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #433575;
+  background: #A78BFA;
 }
 
 /* Ultra-smooth slide up fade animation (under to above) */
@@ -44,49 +129,181 @@ body {
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .animate-slide-up-1 {
   animation: slideUpFade 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.05s both;
-  will-change: transform, opacity;
 }
 
 .animate-slide-up-2 {
   animation: slideUpFade 0.95s cubic-bezier(0.16, 1, 0.3, 1) 0.18s both;
-  will-change: transform, opacity;
 }
 
 .animate-slide-up-3 {
   animation: slideUpFade 0.95s cubic-bezier(0.16, 1, 0.3, 1) 0.32s both;
-  will-change: transform, opacity;
 }
 
 .animate-slide-up-4 {
   animation: slideUpFade 1s cubic-bezier(0.16, 1, 0.3, 1) 0.46s both;
-  will-change: transform, opacity;
 }
 
 .animate-slide-up-5 {
   animation: slideUpFade 1.05s cubic-bezier(0.16, 1, 0.3, 1) 0.6s both;
-  will-change: transform, opacity;
 }
 
-/* Global Page Enter Animation (under to above) */
+/* Global Page Enter Animation (under to above) - uses transform: none at 100% and no will-change so position: fixed/sticky children remain locked to viewport */
 @keyframes pageEnter {
   0% {
     opacity: 0;
-    transform: translateY(28px);
+    transform: translateY(18px);
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .animate-page-enter {
-  animation: pageEnter 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
+  animation: pageEnter 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* Reusable Soft Glassmorphism & Bento Design Tokens */
+.glass-card {
+  background: rgba(255, 255, 255, 0.68);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 8px 32px rgba(124, 58, 237, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  border-radius: 24px;
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.28s ease;
+}
+
+.glass-card-hover:hover {
+  transform: translateY(-3px);
+  border-color: rgba(167, 139, 250, 0.55);
+  box-shadow: 0 14px 40px rgba(124, 58, 237, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* Reusable Pill-Shaped Purple -> Violet-Pink Gradient Button */
+.btn-gradient {
+  background: linear-gradient(135deg, #7C3AED 0%, #8B5CF6 55%, #C084FC 100%);
+  color: #FFFFFF;
+  border-radius: 9999px;
+  box-shadow: 0 8px 24px rgba(124, 58, 237, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease, filter 0.22s ease, opacity 0.2s ease;
+}
+
+.btn-gradient:hover:not(:disabled) {
+  filter: brightness(1.05);
+  box-shadow: 0 12px 32px rgba(124, 58, 237, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  transform: translateY(-1px);
+}
+
+.btn-gradient:active:not(:disabled) {
+  transform: translateY(0) scale(0.99);
+}
+
+.btn-gradient:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* Fallback for browsers without backdrop-filter support */
+@supports not ((backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px))) {
+  .glass-card {
+    background: rgba(255, 255, 255, 0.92);
+  }
+}
+
+html[data-theme="dark"] .glass-card {
+  background: rgba(24, 19, 46, 0.88) !important;
+  border-color: #2E2552 !important;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45) !important;
+}
+
+/* Soft Glass Footer Panel with Fallback & Dark Mode Variant */
+.sakura-footer {
+  background: linear-gradient(180deg, rgba(244, 240, 255, 0.72) 0%, rgba(255, 255, 255, 0.62) 100%);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+@supports not ((backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px))) {
+  .sakura-footer {
+    background: rgba(255, 255, 255, 0.90);
+  }
+}
+
+html[data-theme="dark"] .sakura-footer {
+  background: rgba(15, 18, 24, 0.94) !important;
+  border-color: #2E2552 !important;
+}
+
+/* Gentle Floating Ambient Blobs */
+@keyframes blobFloatSlow {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(16px, -18px, 0) scale(1.04);
+  }
+}
+
+.animate-blob-float {
+  animation: blobFloatSlow 11s ease-in-out infinite;
+}
+
+/* Soft Pastel-Pink Falling Sakura Petals */
+@keyframes sakuraPetalDrift {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.45;
+  }
+  85% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(55px, 105vh, 0) rotate(310deg);
+    opacity: 0;
+  }
+}
+
+.animate-sakura-petal {
+  animation: sakuraPetalDrift 16s linear infinite;
+}
+
+/* Generous Khmer Line-Height Utility */
+.khmer-leading {
+  line-height: 1.7;
+}
+
+/* Respect prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  .animate-slide-up-1,
+  .animate-slide-up-2,
+  .animate-slide-up-3,
+  .animate-slide-up-4,
+  .animate-slide-up-5,
+  .animate-page-enter,
+  .animate-blob-float,
+  .animate-sakura-petal {
+    animation: none !important;
+    transform: none !important;
+  }
+  .animate-sakura-petal {
+    display: none !important;
+  }
+  .glass-card,
+  .glass-card-hover:hover {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
 

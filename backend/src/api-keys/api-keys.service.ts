@@ -1,12 +1,17 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { formatApiKeyNotification } from '../notifications/templates/notification-templates';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
 import * as crypto from 'crypto';
-import { ApiKeyEnvironment, ApiKeyStatus } from '@prisma/client';
+import { ApiKeyEnvironment, ApiKeyStatus, NotificationCategory } from '@prisma/client';
 
 @Injectable()
 export class ApiKeysService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notificationsService: NotificationsService,
+  ) {}
 
   async createApiKey(resellerId: string, dto: CreateApiKeyDto) {
     const env = dto.environment || ApiKeyEnvironment.LIVE;
@@ -29,6 +34,18 @@ export class ApiKeysService {
         rateLimitPerMinute: 100,
       },
     });
+
+    // Strict Reseller Isolation: queue telegram alert for API key creation
+    const notif = formatApiKeyNotification('CREATED', apiKey.name, keyPrefix);
+    this.notificationsService
+      .queueNotification({
+        resellerId,
+        category: NotificationCategory.API,
+        title: notif.title,
+        message: notif.message,
+        metadata: { apiKeyId: apiKey.id, name: apiKey.name },
+      })
+      .catch(() => {});
 
     return {
       id: apiKey.id,
@@ -87,6 +104,18 @@ export class ApiKeysService {
         updatedAt: true,
       },
     });
+
+    // Strict Reseller Isolation: queue telegram alert for API key revocation
+    const notif = formatApiKeyNotification('REVOKED', updated.name);
+    this.notificationsService
+      .queueNotification({
+        resellerId,
+        category: NotificationCategory.API,
+        title: notif.title,
+        message: notif.message,
+        metadata: { apiKeyId: updated.id, name: updated.name },
+      })
+      .catch(() => {});
 
     return updated;
   }

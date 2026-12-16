@@ -22,6 +22,25 @@ export class AvatarController {
     return res.status(HttpStatus.NOT_FOUND).send('Logo not found');
   }
 
+  @Get('profile/:filename')
+  @ApiOperation({ summary: 'Get reseller custom uploaded WebP profile avatar' })
+  getProfileAvatar(@Param('filename') filename: string, @Res() res: Response) {
+    const path = require('path');
+    const fs = require('fs');
+    const safeName = path.basename(filename);
+    if (!/^avatar_[a-f0-9]{16,64}\.webp$/i.test(safeName)) {
+      return res.status(HttpStatus.BAD_REQUEST).send('Invalid avatar filename');
+    }
+    const filePath = path.resolve(process.cwd(), 'uploads', 'avatars', safeName);
+    if (fs.existsSync(filePath)) {
+      res.setHeader('Content-Type', 'image/webp');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.sendFile(filePath);
+    }
+    return res.status(HttpStatus.NOT_FOUND).send('Avatar not found');
+  }
+
   @Get(':username')
   @ApiOperation({
     summary: "Get reseller's Telegram profile avatar (stored on VPS)",

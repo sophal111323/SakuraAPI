@@ -11,4 +11,7 @@ export class GameQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  @IsOptional()
+  _t?: any;
 }

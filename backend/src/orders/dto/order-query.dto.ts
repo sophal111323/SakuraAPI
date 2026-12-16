@@ -14,6 +14,31 @@ export class OrderQueryDto {
   @IsString()
   search?: string;
 
+  @ApiPropertyOptional({ description: 'Filter by package / product name or code' })
+  @IsOptional()
+  @IsString()
+  product?: string;
+
+  @ApiPropertyOptional({ description: 'Filter by game name or code' })
+  @IsOptional()
+  @IsString()
+  game?: string;
+
+  @ApiPropertyOptional({ description: 'Filter by date preset: today, yesterday, 7days, 30days, all' })
+  @IsOptional()
+  @IsString()
+  dateRange?: string;
+
+  @ApiPropertyOptional({ description: 'Start date ISO string' })
+  @IsOptional()
+  @IsString()
+  startDate?: string;
+
+  @ApiPropertyOptional({ description: 'End date ISO string' })
+  @IsOptional()
+  @IsString()
+  endDate?: string;
+
   @ApiPropertyOptional({ default: 1, description: 'Page number' })
   @IsOptional()
   @Type(() => Number)

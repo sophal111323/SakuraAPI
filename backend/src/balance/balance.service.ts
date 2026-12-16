@@ -5,11 +5,35 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma, TransactionType, TransactionStatus } from '@prisma/client';
+import { NotificationsService } from '../notifications/notifications.service';
+import { formatBalanceNotification } from '../notifications/templates/notification-templates';
+import { Prisma, TransactionType, TransactionStatus, NotificationCategory } from '@prisma/client';
+import { RedisService } from '../redis/redis.service';
 
 @Injectable()
 export class BalanceService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notificationsService: NotificationsService,
+    private readonly redisService: RedisService,
+  ) {}
+
+  /**
+   * Fast balance retrieval with sub-millisecond Redis caching
+   */
+  async getResellerBalance(resellerId: string): Promise<number> {
+    const cached = await this.redisService.getCachedResellerBalance(resellerId);
+    if (cached !== null) {
+      return cached;
+    }
+    const reseller = await this.prisma.reseller.findUnique({
+      where: { id: resellerId },
+      select: { balance: true },
+    });
+    const bal = Number(reseller?.balance || 0);
+    await this.redisService.setCachedResellerBalance(resellerId, bal);
+    return bal;
+  }
 
   /**
    * Atomically deducts reseller balance within an existing transaction
@@ -18,7 +42,7 @@ export class BalanceService {
     tx: Prisma.TransactionClient,
     resellerId: string,
     amount: number | Prisma.Decimal,
-    orderId: string,
+    orderId?: string | null,
     note?: string,
   ) {
     const numAmount = typeof amount === 'number' ? amount : Number(amount);
@@ -47,6 +71,8 @@ export class BalanceService {
       where: { id: resellerId },
       data: { balance: newBal },
     });
+    this.redisService.setCachedResellerBalance(resellerId, newBal).catch(() => {});
+    this.redisService.setCachedResellerBalance(resellerId, newBal).catch(() => {});
 
     // Create immutable audit transaction record
     const balanceTx = await tx.balanceTransaction.create({
@@ -58,8 +84,8 @@ export class BalanceService {
         newBalance: newBal,
         type: TransactionType.ORDER_PAYMENT,
         status: TransactionStatus.COMPLETED,
-        orderId,
-        note: note || `Payment for order ${orderId}`,
+        orderId: orderId || null,
+        note: note || `Payment for order ${orderId || ''}`,
       },
     });
 
@@ -101,6 +127,7 @@ export class BalanceService {
       where: { id: resellerId },
       data: { balance: newBal },
     });
+    this.redisService.setCachedResellerBalance(resellerId, newBal).catch(() => {});
 
     const balanceTx = await tx.balanceTransaction.create({
       data: {
@@ -137,7 +164,7 @@ export class BalanceService {
       throw new BadRequestException('Amount cannot be zero');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const reseller = await tx.reseller.findUnique({
         where: { id: resellerId },
       });
@@ -181,5 +208,29 @@ export class BalanceService {
         transaction: record,
       };
     });
+
+    // Strict Reseller Isolation: queue telegram alert for balance adjustment
+    const notif = formatBalanceNotification({
+      type: amount >= 0 ? 'TOPUP' : 'DEDUCT',
+      previousBalance: result.previousBalance,
+      amount: Math.abs(amount),
+      newBalance: result.newBalance,
+      note,
+      transactionNumber: result.transaction.transactionNumber,
+    });
+    this.notificationsService
+      .queueNotification({
+        resellerId,
+        category: NotificationCategory.BALANCE,
+        title: notif.title,
+        message: notif.message,
+        metadata: {
+          transactionId: result.transaction.id,
+          transactionNumber: result.transaction.transactionNumber,
+        },
+      })
+      .catch(() => {});
+
+    return result;
   }
 }

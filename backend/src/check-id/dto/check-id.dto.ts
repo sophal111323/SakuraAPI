@@ -25,6 +25,13 @@ export class CheckIdDto {
   @IsOptional()
   @IsString()
   serverid?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Force refresh from upstream provider instead of database cache',
+  })
+  @IsOptional()
+  refresh?: boolean | string;
 }
 
 export class CheckIdQueryDto {
@@ -51,4 +58,11 @@ export class CheckIdQueryDto {
   @IsOptional()
   @IsString()
   serverid?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Force refresh from upstream provider instead of database cache',
+  })
+  @IsOptional()
+  refresh?: boolean | string;
 }

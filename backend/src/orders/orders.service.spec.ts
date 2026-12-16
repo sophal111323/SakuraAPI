@@ -2,8 +2,12 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SoraTopupService } from '../provider/soratopup.service';
+import { SoraTopupPartnerService } from '../provider/soratopup-partner.service';
+import { JlaStoreService } from '../provider/jlastore.service';
 import { Bay2GameService } from '../provider/bay2game.service';
 import { BalanceService } from '../balance/balance.service';
+import { ResellerCallbackService } from '../webhooks/reseller-callback.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { OrderStatus } from '@prisma/client';
 
@@ -11,8 +15,10 @@ describe('OrdersService', () => {
   let service: OrdersService;
   let prisma: any;
   let soraTopupService: any;
+  let jlaStoreService: any;
   let balanceService: any;
   let bay2gameService: any;
+  let resellerCallbackService: any;
 
   beforeEach(async () => {
     const gameMock = vi.fn();
@@ -32,6 +38,7 @@ describe('OrdersService', () => {
           currency: 'USD',
           markupPercentage: 0,
           fixedMarkup: 0,
+          webhookUrl: 'https://reseller.example.com/webhook',
         }),
       },
       order: {
@@ -50,6 +57,10 @@ describe('OrdersService', () => {
       checkOrderStatus: vi.fn(),
     };
 
+    jlaStoreService = {
+      createTopupOrder: vi.fn(),
+    };
+
     balanceService = {
       deductBalanceForOrder: vi.fn(),
       refundBalanceForOrder: vi.fn(),
@@ -59,13 +70,27 @@ describe('OrdersService', () => {
       checkId: vi.fn().mockResolvedValue({ valid: true, username: 'PlayerOne' }),
     };
 
+    resellerCallbackService = {
+      dispatchOrderCallback: vi.fn().mockResolvedValue(true),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrdersService,
         { provide: PrismaService, useValue: prisma },
         { provide: SoraTopupService, useValue: soraTopupService },
+        { provide: SoraTopupPartnerService, useValue: { createTopupOrder: vi.fn(), checkOrderStatus: vi.fn() } },
+        { provide: JlaStoreService, useValue: jlaStoreService },
         { provide: BalanceService, useValue: balanceService },
         { provide: Bay2GameService, useValue: bay2gameService },
+        { provide: ResellerCallbackService, useValue: resellerCallbackService },
+        {
+          provide: NotificationsService,
+          useValue: {
+            queueNotification: vi.fn().mockResolvedValue(true),
+            sendOrUpdateOrderNotification: vi.fn().mockResolvedValue({ ok: true }),
+          },
+        },
       ],
     }).compile();
 

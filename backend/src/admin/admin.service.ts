@@ -7,6 +7,9 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BalanceService } from '../balance/balance.service';
+import { SoraTopupService } from '../provider/soratopup.service';
+import { ResellerCallbackService } from '../webhooks/reseller-callback.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ResellerQueryDto } from './dto/reseller-query.dto';
 import { AdjustBalanceDto } from './dto/adjust-balance.dto';
 import { UpdatePricingDto } from './dto/update-pricing.dto';
@@ -15,7 +18,9 @@ import { CreateGameDto } from './dto/create-game.dto';
 import { UpdateGameDto } from './dto/update-game.dto';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
-import { Prisma, ResellerStatus, TransactionType, GameStatus, ProductStatus } from '@prisma/client';
+import { AdminOrdersQueryDto } from './dto/admin-orders-query.dto';
+import { AdminTransactionsQueryDto } from './dto/admin-transactions-query.dto';
+import { Prisma, ResellerStatus, TransactionType, GameStatus, ProductStatus, OrderStatus } from '@prisma/client';
 
 @Injectable()
 export class AdminService {
@@ -24,14 +29,34 @@ export class AdminService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly balanceService: BalanceService,
+    private readonly soraTopupService: SoraTopupService,
+    private readonly resellerCallbackService: ResellerCallbackService,
+    private readonly notificationsService: NotificationsService,
   ) {}
+
+  /**
+   * Returns midnight (00:00:00.000) in Asia/Phnom_Penh (UTC+7)
+   */
+  private getPhnomPenhStartOfDay(referenceDate: Date = new Date()): Date {
+    const tzOffsetMs = 7 * 60 * 60 * 1000;
+    const shifted = new Date(referenceDate.getTime() + tzOffsetMs);
+    const utcMidnight = Date.UTC(
+      shifted.getUTCFullYear(),
+      shifted.getUTCMonth(),
+      shifted.getUTCDate(),
+      0,
+      0,
+      0,
+      0,
+    );
+    return new Date(utcMidnight - tzOffsetMs);
+  }
 
   /**
    * System-wide KPI dashboard metrics
    */
   async getDashboardStats() {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
+    const startOfToday = this.getPhnomPenhStartOfDay(new Date());
 
     const [
       totalResellers,
@@ -43,6 +68,8 @@ export class AdminService {
       successfulOrders,
       failedOrders,
       pendingOrders,
+      todaySuccessOrders,
+      todayFailedOrders,
       totalBalanceAgg,
       totalApiRequests,
       recentOrders,
@@ -63,9 +90,18 @@ export class AdminService {
         _sum: { amount: true },
       }),
       this.prisma.order.count({ where: { status: 'SUCCESS' } }),
-      this.prisma.order.count({ where: { status: 'FAILED' } }),
+      this.prisma.order.count({ where: { status: { in: ['FAILED', 'REFUNDED'] } } }),
       this.prisma.order.count({
         where: { status: { in: ['PENDING', 'PROCESSING'] } },
+      }),
+      this.prisma.order.count({
+        where: { status: 'SUCCESS', createdAt: { gte: startOfToday } },
+      }),
+      this.prisma.order.count({
+        where: {
+          status: { in: ['FAILED', 'REFUNDED'] },
+          createdAt: { gte: startOfToday },
+        },
       }),
       this.prisma.reseller.aggregate({
         _sum: { balance: true },
@@ -99,9 +135,12 @@ export class AdminService {
         totalSpent: (totalSpentAgg._sum.amount || 0).toString(),
         todayOrders,
         todayRevenue: (todayRevenueAgg._sum.amount || 0).toString(),
+        todaySpent: (todayRevenueAgg._sum.amount || 0).toString(),
         successfulOrders,
         failedOrders,
         pendingOrders,
+        todaySuccessOrders,
+        todayFailedOrders,
         totalResellerBalance: (totalBalanceAgg._sum.balance || 0).toString(),
         totalApiRequests,
       },
@@ -146,19 +185,37 @@ export class AdminService {
       where.OR = [
         { companyName: { contains: s, mode: 'insensitive' } },
         { user: { name: { contains: s, mode: 'insensitive' } } },
+        { user: { displayName: { contains: s, mode: 'insensitive' } } },
+        { user: { username: { contains: s, mode: 'insensitive' } } },
         { user: { email: { contains: s, mode: 'insensitive' } } },
       ];
     }
 
-    const [total, resellers] = await Promise.all([
+    const [total, allCount, activeCount, suspendedCount, resellers] = await Promise.all([
       this.prisma.reseller.count({ where }),
+      this.prisma.reseller.count(),
+      this.prisma.reseller.count({ where: { status: 'ACTIVE' } }),
+      this.prisma.reseller.count({ where: { status: 'SUSPENDED' } }),
       this.prisma.reseller.findMany({
         where,
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
         include: {
-          user: { select: { id: true, name: true, email: true, status: true } },
+          user: {
+            select: {
+              id: true,
+              name: true,
+              displayName: true,
+              username: true,
+              email: true,
+              status: true,
+              avatarUrl: true,
+              avatarRemoved: true,
+              telegram: true,
+              telegramPhotoUrl: true,
+            },
+          },
           _count: {
             select: { orders: true, apiKeys: true },
           },
@@ -167,23 +224,40 @@ export class AdminService {
     ]);
 
     return {
-      items: resellers.map((r) => ({
-        id: r.id,
-        userId: r.userId,
-        name: r.user.name,
-        email: r.user.email,
-        companyName: r.companyName,
-        balance: r.balance.toString(),
-        currency: r.currency,
-        status: r.status,
-        pricingTier: r.pricingTier,
-        markupPercentage: r.markupPercentage.toString(),
-        fixedMarkup: r.fixedMarkup.toString(),
-        ordersCount: r._count.orders,
-        apiKeysCount: r._count.apiKeys,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
-      })),
+      items: resellers.map((r) => {
+        const resolvedAvatar = r.user.avatarRemoved
+          ? null
+          : r.user.avatarUrl || r.avatarUrl || null;
+        return {
+          id: r.id,
+          userId: r.userId,
+          name: r.user.displayName || r.user.name,
+          displayName: r.user.displayName,
+          username: r.user.username,
+          email: r.user.email,
+          companyName: r.companyName,
+          avatarUrl: resolvedAvatar,
+          avatar_url: resolvedAvatar,
+          avatarRemoved: r.user.avatarRemoved,
+          telegram: r.telegram || r.user.telegram,
+          telegramPhotoUrl: r.telegramPhotoUrl || r.user.telegramPhotoUrl,
+          balance: r.balance.toString(),
+          currency: r.currency,
+          status: r.status,
+          pricingTier: r.pricingTier,
+          markupPercentage: r.markupPercentage.toString(),
+          fixedMarkup: r.fixedMarkup.toString(),
+          ordersCount: r._count.orders,
+          apiKeysCount: r._count.apiKeys,
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+        };
+      }),
+      counts: {
+        all: allCount,
+        active: activeCount,
+        suspended: suspendedCount,
+      },
       pagination: {
         page,
         limit,
@@ -249,10 +323,15 @@ export class AdminService {
       id: reseller.id,
       user: {
         id: reseller.user.id,
-        name: reseller.user.name,
+        name: reseller.user.displayName || reseller.user.name,
+        displayName: reseller.user.displayName,
         email: reseller.user.email,
         status: reseller.user.status,
+        avatarUrl: reseller.user.avatarRemoved ? null : (reseller.user.avatarUrl || reseller.avatarUrl || null),
+        avatar_url: reseller.user.avatarRemoved ? null : (reseller.user.avatarUrl || reseller.avatarUrl || null),
       },
+      avatarUrl: reseller.user.avatarRemoved ? null : (reseller.user.avatarUrl || reseller.avatarUrl || null),
+      avatar_url: reseller.user.avatarRemoved ? null : (reseller.user.avatarUrl || reseller.avatarUrl || null),
       companyName: reseller.companyName,
       balance: reseller.balance.toString(),
       currency: reseller.currency,
@@ -478,7 +557,7 @@ export class AdminService {
       orderBy: { createdAt: 'asc' },
       include: {
         products: {
-          orderBy: { resellerPrice: 'asc' },
+          orderBy: [{ slot: 'asc' }, { resellerPrice: 'asc' }],
         },
         _count: {
           select: { orders: true },
@@ -492,6 +571,8 @@ export class AdminService {
       name: g.name,
       category: g.category || 'General',
       iconUrl: g.iconUrl,
+      provider: g.provider || 'FROZENYUKI',
+      providerGameCode: g.providerGameCode,
       requiresServerId: g.requiresServerId,
       serverIdLabel: g.serverIdLabel,
       playerIdLabel: g.playerIdLabel,
@@ -502,10 +583,13 @@ export class AdminService {
         id: p.id,
         code: p.code,
         name: p.name,
+        provider: p.provider || 'FROZENYUKI',
         resellerPrice: Number(p.resellerPrice),
         providerPrice: Number(p.providerPrice),
         status: p.status,
+        providerGameCode: p.providerGameCode,
         providerProductId: p.providerProductId,
+        slot: (p as any).slot ?? 1,
         createdAt: p.createdAt,
       })),
       createdAt: g.createdAt,
@@ -527,6 +611,8 @@ export class AdminService {
         name: dto.name.trim(),
         category: dto.category?.trim() || 'General',
         iconUrl: dto.iconUrl?.trim() || null,
+        provider: dto.provider ? dto.provider.toUpperCase().trim() : 'FROZENYUKI',
+        providerGameCode: dto.providerGameCode?.trim() || null,
         requiresServerId: Boolean(dto.requiresServerId),
         serverIdLabel: dto.serverIdLabel?.trim() || 'Server ID',
         playerIdLabel: dto.playerIdLabel?.trim() || 'Player ID',
@@ -550,6 +636,8 @@ export class AdminService {
         ...(dto.name ? { name: dto.name.trim() } : {}),
         ...(dto.category ? { category: dto.category.trim() } : {}),
         ...(dto.iconUrl !== undefined ? { iconUrl: dto.iconUrl } : {}),
+        ...(dto.provider ? { provider: dto.provider.toUpperCase().trim() } : {}),
+        ...(dto.providerGameCode !== undefined ? { providerGameCode: dto.providerGameCode?.trim() || null } : {}),
         ...(dto.requiresServerId !== undefined ? { requiresServerId: dto.requiresServerId } : {}),
         ...(dto.serverIdLabel ? { serverIdLabel: dto.serverIdLabel.trim() } : {}),
         ...(dto.playerIdLabel ? { playerIdLabel: dto.playerIdLabel.trim() } : {}),
@@ -605,9 +693,13 @@ export class AdminService {
         gameId,
         code: cleanCode,
         name: dto.name.trim(),
+        iconUrl: dto.iconUrl?.trim() || null,
+        provider: dto.provider ? dto.provider.toUpperCase().trim() : (game.provider || 'FROZENYUKI'),
         resellerPrice: dto.resellerPrice,
         providerPrice: dto.providerPrice ?? dto.resellerPrice,
+        providerGameCode: dto.providerGameCode?.trim() || null,
         providerProductId: dto.providerProductId?.trim() || null,
+        slot: dto.slot !== undefined ? Number(dto.slot) : 1,
         status: dto.status || ProductStatus.AVAILABLE,
       },
     });
@@ -623,9 +715,13 @@ export class AdminService {
       where: { id },
       data: {
         ...(dto.name ? { name: dto.name.trim() } : {}),
+        ...(dto.iconUrl !== undefined ? { iconUrl: dto.iconUrl?.trim() || null } : {}),
+        ...(dto.provider ? { provider: dto.provider.toUpperCase().trim() } : {}),
         ...(dto.resellerPrice !== undefined ? { resellerPrice: dto.resellerPrice } : {}),
         ...(dto.providerPrice !== undefined ? { providerPrice: dto.providerPrice } : {}),
-        ...(dto.providerProductId !== undefined ? { providerProductId: dto.providerProductId } : {}),
+        ...(dto.providerGameCode !== undefined ? { providerGameCode: dto.providerGameCode?.trim() || null } : {}),
+        ...(dto.providerProductId !== undefined ? { providerProductId: dto.providerProductId?.trim() || null } : {}),
+        ...(dto.slot !== undefined ? { slot: Number(dto.slot) } : {}),
         ...(dto.status ? { status: dto.status } : {}),
       },
     });
@@ -667,5 +763,476 @@ export class AdminService {
     fs.writeFileSync(filePath, buffer);
 
     return `/api/v1/avatar/games/${filename}`;
+  }
+
+  // ==========================================
+  // ORDER MANAGEMENT & REFUNDS
+  // ==========================================
+
+  async getOrders(query: AdminOrdersQueryDto) {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.OrderWhereInput = {};
+
+    if (query.status) {
+      where.status = query.status;
+    }
+
+    if (query.gameId) {
+      where.gameId = query.gameId;
+    }
+
+    if (query.resellerId) {
+      where.resellerId = query.resellerId;
+    }
+
+    if (query.search) {
+      const q = query.search.trim();
+      where.OR = [
+        { orderNumber: { contains: q, mode: 'insensitive' } },
+        { playerId: { contains: q, mode: 'insensitive' } },
+        { serverId: { contains: q, mode: 'insensitive' } },
+        { providerOrderId: { contains: q, mode: 'insensitive' } },
+        { reseller: { user: { email: { contains: q, mode: 'insensitive' } } } },
+        { reseller: { user: { name: { contains: q, mode: 'insensitive' } } } },
+      ];
+    }
+
+    const [orders, total, totalVolumeAgg, successCount, failedCount, pendingCount, refundedCount] =
+      await Promise.all([
+        this.prisma.order.findMany({
+          where,
+          skip,
+          take: limit,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            game: { select: { id: true, name: true, code: true, iconUrl: true } },
+            product: { select: { id: true, name: true, code: true, resellerPrice: true, providerPrice: true } },
+            reseller: {
+              include: {
+                user: { select: { id: true, email: true, name: true, telegram: true, avatarUrl: true, avatarRemoved: true, displayName: true } },
+              },
+            },
+          },
+        }),
+        this.prisma.order.count({ where }),
+        this.prisma.order.aggregate({
+          where: { ...where, status: 'SUCCESS' },
+          _sum: { amount: true, providerPrice: true },
+        }),
+        this.prisma.order.count({ where: { ...where, status: 'SUCCESS' } }),
+        this.prisma.order.count({ where: { ...where, status: 'FAILED' } }),
+        this.prisma.order.count({ where: { ...where, status: { in: ['PENDING', 'PROCESSING'] } } }),
+        this.prisma.order.count({ where: { ...where, status: 'REFUNDED' } }),
+      ]);
+
+    const totalRevenue = totalVolumeAgg._sum.amount || new Prisma.Decimal(0);
+    const totalCost = totalVolumeAgg._sum.providerPrice || new Prisma.Decimal(0);
+    const totalProfit = totalRevenue.minus(totalCost);
+
+    return {
+      items: orders.map((o) => {
+        const cost = o.providerPrice || new Prisma.Decimal(0);
+        const revenue = o.amount || new Prisma.Decimal(0);
+        const profit = revenue.minus(cost);
+        return {
+          id: o.id,
+          orderNumber: o.orderNumber,
+          resellerOrderId: o.resellerOrderId,
+          playerId: o.playerId,
+          serverId: o.serverId,
+          amount: revenue.toString(),
+          providerPrice: cost.toString(),
+          profit: profit.toString(),
+          status: o.status,
+          providerOrderId: o.providerOrderId,
+          failureReason: o.failureReason,
+          createdAt: o.createdAt,
+          updatedAt: o.updatedAt,
+          game: o.game,
+          product: o.product,
+          reseller: {
+            id: o.reseller.id,
+            name: o.reseller.user.displayName || o.reseller.user.name,
+            displayName: o.reseller.user.displayName,
+            email: o.reseller.user.email,
+            telegram: o.reseller.user.telegram,
+            companyName: o.reseller.companyName,
+            avatarUrl: o.reseller.user.avatarRemoved ? null : (o.reseller.user.avatarUrl || o.reseller.avatarUrl || null),
+            avatar_url: o.reseller.user.avatarRemoved ? null : (o.reseller.user.avatarUrl || o.reseller.avatarUrl || null),
+            user: {
+              ...o.reseller.user,
+              avatarUrl: o.reseller.user.avatarRemoved ? null : (o.reseller.user.avatarUrl || o.reseller.avatarUrl || null),
+              avatar_url: o.reseller.user.avatarRemoved ? null : (o.reseller.user.avatarUrl || o.reseller.avatarUrl || null),
+            },
+          },
+        };
+      }),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+      summary: {
+        totalRevenue: totalRevenue.toString(),
+        totalProfit: totalProfit.toString(),
+        successCount,
+        failedCount,
+        pendingCount,
+        refundedCount,
+      },
+    };
+  }
+
+  async getOrderDetail(id: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { id },
+      include: {
+        game: true,
+        product: true,
+        reseller: {
+          include: {
+            user: {
+              select: { id: true, email: true, name: true, telegram: true, role: true, status: true, avatarUrl: true, avatarRemoved: true, displayName: true },
+            },
+          },
+        },
+        transactions: {
+          orderBy: { createdAt: 'desc' },
+        },
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException(`Order with ID ${id} not found`);
+    }
+
+    const cost = order.providerPrice || new Prisma.Decimal(0);
+    const revenue = order.amount || new Prisma.Decimal(0);
+    const profit = revenue.minus(cost);
+
+    return {
+      ...order,
+      amount: revenue.toString(),
+      providerPrice: cost.toString(),
+      profit: profit.toString(),
+      transactions: order.transactions.map((t) => ({
+        ...t,
+        amount: t.amount.toString(),
+        previousBalance: t.previousBalance.toString(),
+        newBalance: t.newBalance.toString(),
+      })),
+    };
+  }
+
+  async refundOrder(id: string, adminId: string, reason?: string, ip?: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { id },
+      include: {
+        reseller: true,
+        product: {
+          include: {
+            game: true,
+          },
+        },
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException(`Order with ID ${id} not found`);
+    }
+
+    if (order.status === OrderStatus.REFUNDED) {
+      throw new ConflictException(`Order ${order.orderNumber} has already been refunded.`);
+    }
+
+    const refundAmount = Number(order.amount);
+    const refundReason = reason?.trim() || 'Refunded by administrator';
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      // 1. Update order status
+      const updatedOrder = await tx.order.update({
+        where: { id },
+        data: {
+          status: OrderStatus.REFUNDED,
+          failureReason: refundReason,
+        },
+      });
+
+      // 2. Adjust reseller balance
+      const currentReseller = await tx.reseller.findUnique({
+        where: { id: order.resellerId },
+      });
+
+      if (!currentReseller) {
+        throw new NotFoundException('Reseller account not found');
+      }
+
+      const prevBal = currentReseller.balance;
+      const newBal = prevBal.plus(refundAmount);
+
+      await tx.reseller.update({
+        where: { id: order.resellerId },
+        data: { balance: newBal },
+      });
+
+      // 3. Create balance transaction record
+      const txNum = `TXN-REFUND-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      await tx.balanceTransaction.create({
+        data: {
+          transactionNumber: txNum,
+          resellerId: order.resellerId,
+          orderId: order.id,
+          amount: refundAmount,
+          previousBalance: prevBal,
+          newBalance: newBal,
+          type: TransactionType.ORDER_REFUND,
+          status: 'COMPLETED',
+          adminId,
+          note: `Admin Refund for Order #${order.orderNumber}: ${refundReason}`,
+        },
+      });
+
+      // 4. Record admin audit action
+      await tx.adminAction.create({
+        data: {
+          adminId,
+          action: 'REFUND_ORDER',
+          targetEntity: 'Order',
+          targetId: order.id,
+          details: {
+            orderNumber: order.orderNumber,
+            refundAmount,
+            reason: refundReason,
+          },
+          ipAddress: ip || '127.0.0.1',
+        },
+      });
+
+      return { order: updatedOrder, newBalance: newBal.toString() };
+    });
+
+    // Outbound webhook callback to reseller
+    this.resellerCallbackService.dispatchOrderCallback(order.id).catch((err) => {
+      this.logger.warn(`Failed outbound callback to reseller: ${err.message}`);
+    });
+
+    // Strict Reseller Isolation: edit Telegram alert in place to REFUNDED
+    const verifiedName = (order.providerResponse as any)?.verified_username;
+    this.notificationsService
+      .sendOrUpdateOrderNotification({
+        orderId: order.id,
+        type: 'REFUNDED',
+        orderNumber: order.orderNumber,
+        resellerId: order.resellerId,
+        gameName: order.product?.game?.name,
+        productName: order.product?.name,
+        playerId: order.playerId,
+        serverZone: order.serverId || undefined,
+        amount: refundAmount,
+        reason: refundReason,
+        playerName: verifiedName,
+        resellerName: order.reseller?.companyName,
+        previousBalance: Number(result.newBalance) - refundAmount,
+        newBalance: Number(result.newBalance),
+        createdAt: order.createdAt,
+        updatedAt: new Date(),
+      })
+      .catch((err) => {
+        this.logger.warn(`Failed to update refund notification for ${order.orderNumber}: ${err.message}`);
+      });
+
+    return {
+      success: true,
+      message: `Order #${order.orderNumber} successfully refunded ($${refundAmount.toFixed(4)} USD credited to reseller).`,
+      order: result.order,
+      newBalance: result.newBalance,
+    };
+  }
+
+  async updateOrderStatus(id: string, status: OrderStatus, adminId: string, ip?: string) {
+    const order = await this.prisma.order.findUnique({ where: { id } });
+    if (!order) {
+      throw new NotFoundException(`Order with ID ${id} not found`);
+    }
+
+    const updated = await this.prisma.order.update({
+      where: { id },
+      data: { status },
+    });
+
+    await this.prisma.adminAction.create({
+      data: {
+        adminId,
+        action: 'UPDATE_ORDER_STATUS',
+        targetEntity: 'Order',
+        targetId: id,
+        details: { oldStatus: order.status, newStatus: status, orderNumber: order.orderNumber },
+        ipAddress: ip,
+      },
+    });
+
+    // Outbound webhook callback to reseller
+    this.resellerCallbackService.dispatchOrderCallback(order.id).catch((err) => {
+      this.logger.warn(`Failed outbound callback to reseller: ${err.message}`);
+    });
+
+    return updated;
+  }
+
+  // ==========================================
+  // TRANSACTION LEDGER
+  // ==========================================
+
+  async getTransactions(query: AdminTransactionsQueryDto) {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.BalanceTransactionWhereInput = {};
+
+    if (query.type) {
+      where.type = query.type;
+    }
+
+    if (query.resellerId) {
+      where.resellerId = query.resellerId;
+    }
+
+    if (query.search) {
+      const q = query.search.trim();
+      where.OR = [
+        { transactionNumber: { contains: q, mode: 'insensitive' } },
+        { note: { contains: q, mode: 'insensitive' } },
+        { reseller: { user: { email: { contains: q, mode: 'insensitive' } } } },
+        { reseller: { user: { name: { contains: q, mode: 'insensitive' } } } },
+      ];
+    }
+
+    const [items, total] = await Promise.all([
+      this.prisma.balanceTransaction.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          reseller: {
+            include: {
+              user: { select: { id: true, name: true, email: true } },
+            },
+          },
+          order: {
+            select: {
+              id: true,
+              orderNumber: true,
+              game: { select: { name: true } },
+              product: { select: { name: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.balanceTransaction.count({ where }),
+    ]);
+
+    return {
+      items: items.map((t) => ({
+        id: t.id,
+        transactionNumber: t.transactionNumber,
+        type: t.type,
+        status: t.status,
+        amount: t.amount.toString(),
+        previousBalance: t.previousBalance.toString(),
+        newBalance: t.newBalance.toString(),
+        note: t.note,
+        createdAt: t.createdAt,
+        reseller: {
+          id: t.reseller.id,
+          name: t.reseller.user.name,
+          email: t.reseller.user.email,
+          companyName: t.reseller.companyName,
+        },
+        order: t.order,
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  // ==========================================
+  // UPSTREAM PROVIDER & SYSTEM DIAGNOSTICS
+  // ==========================================
+
+  async getProviderStatus() {
+    const startTime = Date.now();
+    let balanceInfo = { balance: 0, currency: 'USD' };
+    let connected = false;
+    let message = 'Connected';
+
+    try {
+      balanceInfo = await this.soraTopupService.getProviderBalance();
+      connected = true;
+    } catch (err: any) {
+      message = err.message || 'Connection failed';
+    }
+
+    const latencyMs = Date.now() - startTime;
+
+    return {
+      provider: 'SoraTopup API',
+      baseUrl: process.env.SORATOPUP_BASE_URL || 'https://soratopup.com/api/v1',
+      hasApiKey:
+        !!process.env.SORATOPUP_API_KEY &&
+        process.env.SORATOPUP_API_KEY !== 'your_soratopup_api_key_here',
+      status: connected ? 'ONLINE' : 'OFFLINE',
+      balance: balanceInfo.balance.toFixed(2),
+      currency: balanceInfo.currency,
+      latencyMs,
+      message,
+    };
+  }
+
+  async getSystemInfo() {
+    const [userCount, resellerCount, gameCount, productCount, orderCount, transactionCount] =
+      await Promise.all([
+        this.prisma.user.count(),
+        this.prisma.reseller.count(),
+        this.prisma.game.count(),
+        this.prisma.product.count(),
+        this.prisma.order.count(),
+        this.prisma.balanceTransaction.count(),
+      ]);
+
+    const mem = process.memoryUsage();
+
+    return {
+      nodeVersion: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      uptimeSeconds: Math.floor(process.uptime()),
+      database: {
+        type: 'PostgreSQL',
+        status: 'CONNECTED',
+      },
+      memory: {
+        heapUsedMb: (mem.heapUsed / 1024 / 1024).toFixed(2),
+        heapTotalMb: (mem.heapTotal / 1024 / 1024).toFixed(2),
+        rssMb: (mem.rss / 1024 / 1024).toFixed(2),
+      },
+      counts: {
+        users: userCount,
+        resellers: resellerCount,
+        games: gameCount,
+        products: productCount,
+        orders: orderCount,
+        transactions: transactionCount,
+      },
+    };
   }
 }

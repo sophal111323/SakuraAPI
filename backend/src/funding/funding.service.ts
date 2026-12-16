@@ -6,12 +6,16 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { TransactionType, TransactionStatus, Prisma } from '@prisma/client';
+import { AdminAlertService } from '../common/services/admin-alert.service';
 
 @Injectable()
 export class FundingService {
   private readonly logger = new Logger(FundingService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly adminAlertService: AdminAlertService,
+  ) {}
 
   /**
    * Create KHQR PayWay deposit transaction
@@ -43,67 +47,118 @@ export class FundingService {
     const cancelUrl = 'https://sakuraapi.lol/funding?status=cancel';
     const webhookUrl = 'https://sakuraapi.lol/api/v1/funding/webhook';
 
-    try {
-      const response = await fetch(paywayCreateUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: formattedAmount,
-          tran_id: tranId,
-          aba_data: abaData,
-          continue_url: continueUrl,
-          cancel_url: cancelUrl,
-          webhook: webhookUrl,
-        }),
-      });
+    let resJson: any = null;
+    const maxAttempts = 2;
 
-      const resJson = await response.json();
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-      if (!response.ok || !resJson.success) {
+        const response = await fetch(paywayCreateUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount: formattedAmount,
+            tran_id: tranId,
+            aba_data: abaData,
+            continue_url: continueUrl,
+            cancel_url: cancelUrl,
+            webhook: webhookUrl,
+          }),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timeoutId);
+        resJson = await response.json().catch(() => ({}));
+
+        if (response.ok && resJson.success) {
+          break;
+        }
+
+        const isRateLimited =
+          response.status === 429 ||
+          response.status === 503 ||
+          resJson.code === 'PAYWAY_RATE_LIMITED' ||
+          resJson.retryable;
+
+        if (attempt < maxAttempts && isRateLimited) {
+          this.logger.warn(
+            `PayWay rate-limited on attempt ${attempt}, retrying in 1s...`,
+          );
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          continue;
+        }
+
         this.logger.error(
           `PayWay create-tran failed: ${JSON.stringify(resJson)}`,
         );
         throw new BadRequestException(
-          resJson.message || 'Failed to create PayWay KHQR transaction',
+          resJson.details ||
+            resJson.message ||
+            resJson.error ||
+            'Failed to create PayWay KHQR transaction',
+        );
+      } catch (err: any) {
+        if (
+          err instanceof BadRequestException ||
+          err instanceof NotFoundException
+        ) {
+          throw err;
+        }
+        if (attempt < maxAttempts) {
+          this.logger.warn(
+            `PayWay request error on attempt ${attempt} (${err.message}), retrying...`,
+          );
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          continue;
+        }
+        throw new BadRequestException(
+          err.name === 'AbortError'
+            ? 'Payment Gateway timed out. Please try again shortly.'
+            : err.message || 'Payment Gateway is currently unavailable',
         );
       }
-
-      // Record pending deposit in balance transactions
-      const currentBal = Number(reseller.balance);
-      await this.prisma.balanceTransaction.create({
-        data: {
-          transactionNumber: tranId,
-          resellerId,
-          amount: new Prisma.Decimal(formattedAmount),
-          previousBalance: new Prisma.Decimal(currentBal),
-          newBalance: new Prisma.Decimal(currentBal),
-          type: TransactionType.ADMIN_CREDIT,
-          status: TransactionStatus.PENDING,
-          note: `PayWay KHQR Deposit: $${formattedAmount} USD (Pending)`,
-        },
-      });
-
-      return {
-        success: true,
-        tran_id: tranId,
-        payway_tran_id: resJson.payway_tran_id,
-        amount: formattedAmount,
-        currency: 'USD',
-        qr_string: resJson.data?.qr_string,
-        deeplink: resJson.deeplink,
-        checkout_url: resJson.checkout_url,
-        download_qr: resJson.data?.download_qr,
-        expire_in_sec: resJson.data?.expire_in_sec || 180,
-      };
-    } catch (err: any) {
-      this.logger.error(`Error in createKhqrDeposit: ${err.message}`);
-      if (err instanceof BadRequestException || err instanceof NotFoundException) {
-        throw err;
-      }
-      throw new BadRequestException(
-        err.message || 'Payment Gateway is currently unavailable',
-      );
     }
+
+    if (!resJson || !resJson.success) {
+      throw new BadRequestException('Failed to create PayWay KHQR transaction');
+    }
+
+    // Record pending deposit in balance transactions
+    const currentBal = Number(reseller.balance);
+    await this.prisma.balanceTransaction.create({
+      data: {
+        transactionNumber: tranId,
+        resellerId,
+        amount: new Prisma.Decimal(formattedAmount),
+        previousBalance: new Prisma.Decimal(currentBal),
+        newBalance: new Prisma.Decimal(currentBal),
+        type: TransactionType.ADMIN_CREDIT,
+        status: TransactionStatus.PENDING,
+        note: `PayWay KHQR Deposit: $${formattedAmount} USD (Pending)`,
+      },
+    });
+
+    const qrString = resJson.data?.qr_string;
+    const downloadQr =
+      resJson.data?.download_qr ||
+      (qrString
+        ? `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(qrString)}`
+        : undefined);
+
+    return {
+      success: true,
+      tran_id: tranId,
+      payway_tran_id: resJson.payway_tran_id,
+      amount: formattedAmount,
+      currency: 'USD',
+      qr_string: qrString,
+      deeplink: resJson.deeplink,
+      checkout_url: resJson.checkout_url,
+      download_qr: downloadQr,
+      expire_in_sec: resJson.data?.expire_in_sec || 180,
+    };
   }
 
   /**
@@ -112,7 +167,11 @@ export class FundingService {
   async checkDepositStatus(tranId: string, resellerId?: string) {
     const tx = await this.prisma.balanceTransaction.findUnique({
       where: { transactionNumber: tranId },
-      include: { reseller: true },
+      include: {
+        reseller: {
+          include: { user: true },
+        },
+      },
     });
 
     if (!tx) {
@@ -200,6 +259,31 @@ export class FundingService {
             balance: newBal.toFixed(4),
           };
         });
+
+        // 1. Notify Reseller in Telegram if connected
+        const targetChatId = tx.reseller?.telegramChatId || tx.reseller?.telegramId;
+        if (targetChatId && tx.reseller.telegramConnected) {
+          this.adminAlertService.notifyResellerDepositSuccess(
+            targetChatId.toString(),
+            {
+              companyName: tx.reseller.companyName || 'Reseller Store',
+              amount: tx.amount.toString(),
+              newBalance: updated.balance,
+              transactionNumber: tranId,
+            },
+          ).catch((err) => this.logger.warn(`Failed to notify reseller of deposit: ${err.message}`));
+        }
+
+        // 2. Alert Admin on successful deposit
+        this.adminAlertService.notifyResellerDeposit({
+          resellerId: tx.resellerId,
+          companyName: tx.reseller.companyName || (tx.reseller as any).user?.name || 'Reseller',
+          email: (tx.reseller as any).user?.email,
+          amount: tx.amount.toString(),
+          newBalance: updated.balance,
+          previousBalance: (tx as any).previousBalance?.toString(),
+          transactionNumber: tranId,
+        }).catch((err) => this.logger.warn(`Failed to send admin deposit alert: ${err.message}`));
 
         return {
           success: true,

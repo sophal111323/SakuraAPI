@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BalanceService } from './balance.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { TransactionType, TransactionStatus } from '@prisma/client';
 
@@ -24,6 +25,12 @@ describe('BalanceService', () => {
       providers: [
         BalanceService,
         { provide: PrismaService, useValue: prisma },
+        {
+          provide: NotificationsService,
+          useValue: {
+            queueNotification: vi.fn().mockResolvedValue(true),
+          },
+        },
       ],
     }).compile();
 

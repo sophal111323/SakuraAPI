@@ -4,13 +4,20 @@
   "description": "Enterprise Game Top-up Reseller Platform connecting resellers to upstream stock via SakuraAPI",
   "private": true,
   "scripts": {
+    "dev": "start-dev.bat",
+    "db:start": "start-db.bat",
+    "db:stop": "stop-db.bat",
     "dev:backend": "npm --prefix backend run start:dev",
     "dev:frontend": "npm --prefix frontend run dev",
     "build:backend": "npm --prefix backend run build",
     "build:frontend": "npm --prefix frontend run build",
     "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "start:backend": "npm --prefix backend run start",
+    "start:frontend": "npm --prefix frontend run start",
     "prisma:generate": "npm --prefix backend run prisma generate",
-    "prisma:migrate": "npm --prefix backend npx prisma migrate dev",
+    "prisma:push": "npm --prefix backend npx prisma db push",
+    "prisma:migrate": "npm --prefix backend npx prisma migrate deploy",
+    "prisma:seed": "npm --prefix backend npx prisma db seed",
     "prisma:studio": "npm --prefix backend npx prisma studio"
   },
   "keywords": [

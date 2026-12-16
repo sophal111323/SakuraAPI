@@ -19,18 +19,25 @@ async function main() {
   console.log('🌸 Starting database seed for SakuraAPI...');
 
   // 1. Seed Admin
-  const adminEmail = 'admin@sakuraapi.com';
-  const adminPasswordHash = await bcrypt.hash('Admin@Sakura123!', 10);
+  const adminEmail = 'kanhatepi2011@gmail.com';
+  const adminPasswordHash = await bcrypt.hash('Sophal030511016850400', 10);
 
   const admin = await prisma.user.upsert({
     where: { email: adminEmail },
-    update: {},
+    update: {
+      passwordHash: adminPasswordHash,
+      role: Role.ADMIN,
+      status: UserStatus.ACTIVE,
+      telegramId: '7301310227',
+      name: 'Admin Sophal',
+    },
     create: {
       email: adminEmail,
       passwordHash: adminPasswordHash,
-      name: 'Sakura Administrator',
+      name: 'Admin Sophal',
       role: Role.ADMIN,
       status: UserStatus.ACTIVE,
+      telegramId: '7301310227',
     },
   });
   console.log(`✓ Admin user seeded: ${admin.email}`);

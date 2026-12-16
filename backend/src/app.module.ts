@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
+import { RedisModule } from './redis/redis.module';
+import { QueueModule } from './queue/queue.module';
 import { HealthModule } from './health/health.module';
 import { AuthModule } from './auth/auth.module';
 import { ProviderModule } from './provider/provider.module';
@@ -15,8 +17,10 @@ import { CommonModule } from './common/common.module';
 import { CheckIdModule } from './check-id/check-id.module';
 import { FundingModule } from './funding/funding.module';
 import { AvatarModule } from './avatar/avatar.module';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
+import { WebhooksModule } from './webhooks/webhooks.module';
+import { ProfileModule } from './profile/profile.module';
+import { TelegramModule } from './telegram/telegram.module';
+import { NotificationsModule } from './notifications/notifications.module';
 
 @Module({
   imports: [
@@ -25,6 +29,8 @@ import { AppService } from './app.service';
       envFilePath: ['.env', '.env.local'],
     }),
     PrismaModule,
+    RedisModule,
+    QueueModule,
     CommonModule,
     HealthModule,
     AuthModule,
@@ -39,8 +45,12 @@ import { AppService } from './app.service';
     ApiKeysModule,
     ResellerModule,
     AdminModule,
+    WebhooksModule,
+    ProfileModule,
+    TelegramModule,
+    NotificationsModule,
   ],
-  controllers: [AppController],
-  providers: [AppService],
+  controllers: [],
+  providers: [],
 })
 export class AppModule {}
