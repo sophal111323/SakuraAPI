@@ -1,3 +1,9 @@
+export interface ProviderRouteConfig {
+  provider: string;
+  gameCode?: string;
+  productCode: string;
+}
+
 export interface OrderDispatchJobData {
   orderId: string;
   orderNumber: string;
@@ -12,6 +18,7 @@ export interface OrderDispatchJobData {
   productName: string;
   providerProductId: string;
   provider: string;
+  providerRoutes?: ProviderRouteConfig[] | null;
   playerId: string;
   serverId?: string | null;
   finalAmount: number;

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import AuthGuard from '@/components/AuthGuard';
 import { useAuth } from '@/context/AuthContext';
@@ -60,6 +61,8 @@ interface GameItem {
   serverIdLabel?: string | null;
   playerIdLabel?: string | null;
   status: 'ACTIVE' | 'MAINTENANCE' | 'INACTIVE';
+  ordersCount?: number;
+  productsCount?: number;
   products?: ProductItem[];
   _count?: {
     products: number;
@@ -430,7 +433,7 @@ export default function AdminGamesPage() {
   };
 
   const handleToggleGameStatus = async (game: GameItem) => {
-    const nextStatus = game.status === 'ACTIVE' ? 'MAINTENANCE' : game.status === 'MAINTENANCE' ? 'INACTIVE' : 'ACTIVE';
+    const nextStatus = game.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
     try {
       const authToken = getAuthToken();
       const res = await fetch(`${getApiUrl()}/admin/games/${game.id}`, {
@@ -448,6 +451,28 @@ export default function AdminGamesPage() {
       }
     } catch {
       showFeedback('error', 'បរាជ័យក្នុងការប្តូរស្ថានភាព');
+    }
+  };
+
+  const handleToggleZoneId = async (game: GameItem) => {
+    const nextVal = !game.requiresServerId;
+    try {
+      const authToken = getAuthToken();
+      const res = await fetch(`${getApiUrl()}/admin/games/${game.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ requiresServerId: nextVal }),
+      });
+
+      if (res.ok) {
+        showFeedback('success', `Zone ID សម្រាប់ ${game.name} ត្រូវបានប្តូរទៅជា ${nextVal ? 'Open' : 'Close'}`);
+        fetchGames();
+      }
+    } catch {
+      showFeedback('error', 'បរាជ័យក្នុងការប្តូរ Zone ID');
     }
   };
 
@@ -965,180 +990,93 @@ export default function AdminGamesPage() {
               </div>
             </div>
           ) : (
-            /* Main 2-Column Bento Grid */
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {filteredGames.map((game) => {
-                const prodCount = game.products?.length || game._count?.products || 0;
-                const genre = getGenreBadge(game.category);
-                const hasImgError = imgErrors[game.id];
+            /* Clean Full-Width Games Table (theziessstore.store/admin/games style) */
+            <div className="bg-white/95 backdrop-blur-xl rounded-2xl border border-purple-100/90 shadow-[0_8px_32px_rgba(124,58,237,0.06)] overflow-visible">
+              <div className="overflow-x-auto rounded-2xl">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-purple-100/90 bg-[#FAF8FF]/80 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6D28D9]">
+                      <th className="py-3.5 px-4 sm:px-5">GAME</th>
+                      <th className="py-3.5 px-4">SLUG</th>
+                      <th className="py-3.5 px-4">PROVIDER</th>
+                      <th className="py-3.5 px-4 text-center">PRODUCTS</th>
+                      <th className="py-3.5 px-4 text-center">ORDERS</th>
+                      <th className="py-3.5 px-4 text-center">ZONE ID</th>
+                      <th className="py-3.5 px-4 text-center">ACTIVE</th>
+                      <th className="py-3.5 px-4 sm:px-5 text-right">ACTIONS</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-purple-100/70">
+                    {filteredGames.map((game) => {
+                      const prodCount = game.products?.length ?? game.productsCount ?? game._count?.products ?? 0;
+                      const orderCount = game.ordersCount ?? game._count?.orders ?? 0;
+                      const hasImgError = imgErrors[game.id];
+                      const stockCode = game.providerGameCode || game.code;
 
-                return (
-                  <article
-                    key={game.id}
-                    aria-label={game.name}
-                    className={`glass-card glass-card-hover rounded-[24px] overflow-hidden flex flex-col justify-between transition-all duration-300 relative group border border-white/80 shadow-[0_8px_32px_rgba(124,58,237,0.08)] ${
-                      game.status === 'INACTIVE' ? 'opacity-85' : ''
-                    }`}
-                  >
-                    {/* Top Status Gradient Stripe */}
-                    {game.status === 'ACTIVE' ? (
-                      <div className="h-1.5 w-full bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-500" />
-                    ) : game.status === 'MAINTENANCE' ? (
-                      <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400" />
-                    ) : (
-                      <div className="h-1.5 w-full bg-slate-300" />
-                    )}
-
-                    <div className="p-5 sm:p-6 space-y-4 flex-1 flex flex-col justify-between">
-                      {/* ========================================= */}
-                      {/* TOP SECTION: Logo, Identity & Actions */}
-                      {/* ========================================= */}
-                      <div>
-                        <div className="flex items-start gap-3.5 sm:gap-4 relative">
-                          {/* Left: Square 72x72px Game Image with Gradient Border */}
-                          <div className="w-[72px] h-[72px] rounded-[20px] p-[2px] bg-gradient-to-tr from-purple-400 via-pink-400 to-indigo-300 shrink-0 shadow-sm overflow-hidden transition-transform duration-300 group-hover:scale-105">
-                            {game.iconUrl && !hasImgError ? (
-                              <img
-                                src={game.iconUrl}
-                                alt={`${game.name} logo`}
-                                loading="lazy"
-                                className="w-full h-full object-cover rounded-[18px] bg-white"
-                                onError={() => setImgErrors((prev) => ({ ...prev, [game.id]: true }))}
-                              />
-                            ) : (
-                              <div className="w-full h-full rounded-[18px] bg-gradient-to-br from-purple-600 via-indigo-600 to-pink-500 flex items-center justify-center text-white font-extrabold text-2xl shadow-inner select-none">
-                                {game.name ? game.name.charAt(0).toUpperCase() : 'G'}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Center: Game Identity */}
-                          <div className="flex-1 min-w-0 pr-24">
-                            <h3
-                              title={game.name}
-                              className="font-bold text-[#1E1B4B] text-[17px] sm:text-lg leading-snug truncate group-hover:text-purple-700 transition"
-                            >
-                              {game.name}
-                            </h3>
-                            <div className="text-[11px] sm:text-xs font-mono text-purple-600/90 truncate mt-0.5 font-medium">
-                              {game.code}
-                            </div>
-
-                            {/* Tags Row */}
-                            <div className="flex items-center gap-1.5 mt-2 flex-wrap">
-                              {/* Genre Chip */}
-                              <span
-                                className={`text-[10px] sm:text-[11px] font-semibold px-2.5 py-0.5 rounded-full border shadow-2xs ${genre.className}`}
-                              >
-                                {genre.label}
-                              </span>
-
-                              {/* Status Badge */}
-                              <span
-                                className={`text-[10px] sm:text-[11px] font-semibold px-2.5 py-0.5 rounded-full border shadow-2xs flex items-center gap-1 ${
-                                  game.status === 'ACTIVE'
-                                    ? 'bg-[#DCFCE7] text-[#16A34A] border-emerald-200'
-                                    : game.status === 'MAINTENANCE'
-                                    ? 'bg-[#FEF3C7] text-[#D97706] border-amber-200'
-                                    : 'bg-[#F1F5F9] text-[#475569] border-slate-200'
-                                }`}
-                              >
-                                {game.status === 'ACTIVE' ? (
-                                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                                ) : game.status === 'MAINTENANCE' ? (
-                                  <Wrench className="w-3 h-3 text-amber-600" />
+                      return (
+                        <tr
+                          key={game.id}
+                          className={`hover:bg-purple-50/40 transition-colors ${
+                            game.status === 'INACTIVE' ? 'opacity-65' : ''
+                          }`}
+                        >
+                          {/* GAME (Logo + Name) */}
+                          <td className="py-3.5 px-4 sm:px-5 whitespace-nowrap">
+                            <div className="flex items-center gap-3">
+                              <div className="w-9 h-9 rounded-xl bg-purple-50 border border-purple-100 overflow-hidden flex items-center justify-center shrink-0 shadow-2xs">
+                                {game.iconUrl && !hasImgError ? (
+                                  <img
+                                    src={game.iconUrl}
+                                    alt={game.name}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover"
+                                    onError={() => setImgErrors((prev) => ({ ...prev, [game.id]: true }))}
+                                  />
                                 ) : (
-                                  <XCircle className="w-3 h-3 text-slate-500" />
+                                  <span className="text-sm font-extrabold text-purple-600">
+                                    {game.name ? game.name.charAt(0).toUpperCase() : 'G'}
+                                  </span>
                                 )}
-                                <span>{game.status}</span>
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Right: Action Circles (Top Right) */}
-                          <div className="absolute top-0 right-0 flex items-center gap-1.5">
-                            {/* Edit Pencil Button */}
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(game)}
-                              aria-label={`Edit ${game.name}`}
-                              title="កែប្រែព័ត៌មានហ្គេម (Edit)"
-                              className="w-9 h-9 rounded-full bg-purple-50/90 hover:bg-purple-100 text-purple-600 border border-purple-200/80 flex items-center justify-center transition shadow-2xs hover:scale-105 active:scale-95 cursor-pointer"
-                            >
-                              <Edit className="w-4 h-4" />
-                            </button>
-
-                            {/* View Eye Button (View live category in new tab) */}
-                            <a
-                              href={`/categories/${game.code}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              aria-label={`View ${game.name} live catalog`}
-                              title="មើលទំព័រហ្គេមជាក់ស្តែង (View Live)"
-                              className="w-9 h-9 rounded-full bg-teal-50/90 hover:bg-teal-100 text-teal-600 border border-teal-200/80 flex items-center justify-center transition shadow-2xs hover:scale-105 active:scale-95 cursor-pointer"
-                            >
-                              <Eye className="w-4 h-4" />
-                            </a>
-
-                            {/* Delete Trash Button */}
-                            <div className="relative">
-                              <button
-                                type="button"
-                                onClick={(e) => triggerDeleteConfirm(game.id, e)}
-                                aria-label={`Delete ${game.name}`}
-                                title="លុបហ្គេម (Delete)"
-                                className="w-9 h-9 rounded-full bg-rose-50/90 hover:bg-rose-100 text-rose-600 border border-rose-200/80 flex items-center justify-center transition shadow-2xs hover:scale-105 active:scale-95 cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-
-                              {/* Anchored Delete Confirmation Popover (Auto dismisses in 5s) */}
-                              {deleteConfirmId === game.id && (
-                                <div
-                                  className="absolute top-11 right-0 z-30 w-52 bg-white/95 backdrop-blur-2xl border border-rose-200 rounded-2xl p-3 shadow-xl space-y-2 animate-in fade-in zoom-in-95 duration-150"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-600">
-                                    <AlertCircle className="w-4 h-4 shrink-0" />
-                                    <span>លុបហ្គេមនេះ?</span>
-                                  </div>
-                                  <p className="text-[10px] text-slate-500 leading-tight">
-                                    ទិន្នន័យហ្គេម និងកញ្ចប់ទំនិញនឹងត្រូវលុប។
-                                  </p>
-                                  <div className="flex items-center justify-end gap-1.5 pt-1">
-                                    <button
-                                      type="button"
-                                      onClick={cancelDeleteConfirm}
-                                      className="px-2.5 py-1 text-[11px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition cursor-pointer"
-                                    >
-                                      Cancel
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => confirmDeleteGame(game, e)}
-                                      className="px-3 py-1 text-[11px] rounded-lg bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white font-bold shadow-sm transition cursor-pointer"
-                                    >
-                                      Delete
-                                    </button>
-                                  </div>
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-bold text-[#1E1B4B] text-xs sm:text-sm truncate max-w-[180px]">
+                                  {game.name}
                                 </div>
-                              )}
+                                {game.category && (
+                                  <div className="text-[10px] text-[#85839A]">{game.category}</div>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        </div>
+                          </td>
 
-                        {/* ========================================= */}
-                        {/* DETAILS SECTION: 2-Column Inner Grid */}
-                        {/* ========================================= */}
-                        <div className="mt-4 pt-3.5 border-t border-purple-100/80 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                          {/* Default Provider */}
-                          <div className="flex items-center justify-between p-2 rounded-xl bg-purple-50/50 border border-purple-100/60">
-                            <span className="flex items-center gap-1.5 text-[#64748B] text-[11px] font-medium">
-                              <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                              <span>Provider:</span>
-                            </span>
+                          {/* SLUG + Stock Code Tag */}
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <div className="space-y-1">
+                              <div className="font-mono text-xs text-[#475569] font-medium">
+                                {game.code}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleCopyCode(stockCode, e)}
+                                  title="ចុចដើម្បី Copy Stock Code"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 hover:bg-emerald-100 transition cursor-pointer"
+                                >
+                                  <span>Topup: {stockCode}</span>
+                                  {copiedCode === stockCode ? (
+                                    <Check className="w-2.5 h-2.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-2.5 h-2.5 opacity-60" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* PROVIDER */}
+                          <td className="py-3.5 px-4 whitespace-nowrap">
                             <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shadow-2xs ${
+                              className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
                                 game.provider === 'JLA'
                                   ? 'bg-amber-50 text-amber-700 border-amber-200'
                                   : game.provider === 'SORATOPUP_PARTNER'
@@ -1152,83 +1090,137 @@ export default function AdminGamesPage() {
                                 ? '🚀 SoraPartner'
                                 : '❄️ FrozenYuki'}
                             </span>
-                          </div>
+                          </td>
 
-                          {/* Provider Stock Code with 2s Copy Checkmark */}
-                          <div className="flex items-center justify-between p-2 rounded-xl bg-purple-50/50 border border-purple-100/60">
-                            <span className="flex items-center gap-1.5 text-[#64748B] text-[11px] font-medium">
-                              <Zap className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                              <span>Stock Code:</span>
-                            </span>
+                          {/* PRODUCTS COUNT */}
+                          <td className="py-3.5 px-4 text-center font-mono font-bold text-[#1E1B4B] whitespace-nowrap">
+                            {prodCount}
+                          </td>
+
+                          {/* ORDERS COUNT */}
+                          <td className="py-3.5 px-4 text-center font-mono font-bold text-[#1E1B4B] whitespace-nowrap">
+                            {orderCount}
+                          </td>
+
+                          {/* ZONE ID TOGGLE */}
+                          <td className="py-3.5 px-4 text-center whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={(e) => handleCopyCode(game.providerGameCode || game.code, e)}
-                              title="ចុចដើម្បី Copy Code"
-                              className="font-mono text-[11px] font-bold text-purple-700 bg-white/90 hover:bg-purple-100/80 px-2 py-0.5 rounded-lg border border-purple-200/80 flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
+                              onClick={() => handleToggleZoneId(game)}
+                              title="ចុចដើម្បីបើក/បិទ Zone ID"
+                              className="inline-flex items-center gap-2 cursor-pointer group"
                             >
-                              <span>{game.providerGameCode || game.code}</span>
-                              {copiedCode === (game.providerGameCode || game.code) ? (
-                                <Check className="w-3 h-3 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3 h-3 text-purple-400" />
-                              )}
+                              <span
+                                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                                  game.requiresServerId ? 'bg-[#7C3AED]' : 'bg-purple-200/80'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                    game.requiresServerId ? 'translate-x-4.5' : 'translate-x-1'
+                                  }`}
+                                />
+                              </span>
+                              <span className="text-[11px] font-medium text-[#64748B]">
+                                {game.requiresServerId ? 'Open' : 'Close'}
+                              </span>
                             </button>
-                          </div>
+                          </td>
 
-                          {/* Requires Server ID */}
-                          <div className="flex items-center justify-between p-2 rounded-xl bg-purple-50/50 border border-purple-100/60">
-                            <span className="flex items-center gap-1.5 text-[#64748B] text-[11px] font-medium">
-                              <Server className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                              <span>ត្រូវការ Server ID?</span>
-                            </span>
-                            <span
-                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shadow-2xs ${
-                                game.requiresServerId
-                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                  : 'bg-slate-100 text-slate-500 border-slate-200'
+                          {/* ACTIVE TOGGLE */}
+                          <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleGameStatus(game)}
+                              title={`ស្ថានភាពបច្ចុប្បន្ន: ${game.status} (ចុចដើម្បីប្តូរ)`}
+                              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                                game.status === 'ACTIVE'
+                                  ? 'bg-[#10B981]'
+                                  : game.status === 'MAINTENANCE'
+                                  ? 'bg-[#F59E0B]'
+                                  : 'bg-slate-300'
                               }`}
-                              title={
-                                game.requiresServerId
-                                  ? `តម្រូវការ Server/Zone: ${game.serverIdLabel || 'Zone ID'}`
-                                  : 'មិនត្រូវការ Server ID ឡើយ'
-                              }
                             >
-                              {game.requiresServerId
-                                ? `មាន (${game.serverIdLabel || 'Zone'})`
-                                : 'មិនត្រូវការ'}
-                            </span>
-                          </div>
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                  game.status === 'ACTIVE' ? 'translate-x-4.5' : 'translate-x-1'
+                                }`}
+                              />
+                            </button>
+                          </td>
 
-                          {/* Product Count */}
-                          <div className="flex items-center justify-between p-2 rounded-xl bg-purple-50/50 border border-purple-100/60">
-                            <span className="flex items-center gap-1.5 text-[#64748B] text-[11px] font-medium">
-                              <Layers className="w-3.5 h-3.5 text-pink-500 shrink-0" />
-                              <span>កញ្ចប់ទំនិញក្នុងស្តុក:</span>
-                            </span>
-                            <span className="font-bold font-mono text-[11px] text-purple-700 bg-purple-100/70 px-2.5 py-0.5 rounded-full border border-purple-200/80 shadow-2xs">
-                              {prodCount} កញ្ចប់
-                            </span>
-                          </div>
-                        </div>
-                      </div>
+                          {/* ACTIONS */}
+                          <td className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-3 text-xs font-semibold relative">
+                              <Link
+                                href={`/admin/products?game=${game.id}`}
+                                className="text-[#7C3AED] hover:text-[#5B21B6] transition cursor-pointer"
+                              >
+                                Products
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(game)}
+                                className="text-[#64748B] hover:text-[#1E1B4B] transition cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              <a
+                                href={`/categories/${game.code}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-teal-600 hover:text-teal-800 transition"
+                              >
+                                View
+                              </a>
+                              <div className="relative inline-block">
+                                <button
+                                  type="button"
+                                  onClick={(e) => triggerDeleteConfirm(game.id, e)}
+                                  className="text-rose-500 hover:text-rose-700 transition cursor-pointer"
+                                >
+                                  Delete
+                                </button>
 
-                      {/* ========================================= */}
-                      {/* BOTTOM SECTION: Full-width Button */}
-                      {/* ========================================= */}
-                      <div className="pt-2">
-                        <button
-                          type="button"
-                          onClick={() => openProductModal(game)}
-                          className="w-full h-11 rounded-2xl bg-gradient-to-r from-[#7C3AED] via-[#8B5CF6] to-[#A78BFA] hover:brightness-105 text-white text-xs sm:text-sm font-bold shadow-[0_4px_16px_rgba(124,58,237,0.25)] hover:shadow-[0_6px_22px_rgba(124,58,237,0.38)] flex items-center justify-center gap-2 transition active:scale-[0.99] cursor-pointer"
-                        >
-                          <Layers className="w-4 h-4" />
-                          <span>📦 កញ្ចប់តម្លៃ ({prodCount})</span>
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
+                                {deleteConfirmId === game.id && (
+                                  <div
+                                    className="absolute bottom-7 right-0 z-30 w-52 bg-white/95 backdrop-blur-2xl border border-rose-200 rounded-2xl p-3 shadow-xl space-y-2 text-left"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <div className="flex items-center gap-1.5 text-xs font-bold text-rose-600">
+                                      <AlertCircle className="w-4 h-4 shrink-0" />
+                                      <span>លុបហ្គេមនេះ?</span>
+                                    </div>
+                                    <p className="text-[10px] text-slate-500 leading-tight whitespace-normal">
+                                      ទិន្នន័យហ្គេម និងកញ្ចប់ទំនិញនឹងត្រូវលុប។
+                                    </p>
+                                    <div className="flex items-center justify-end gap-1.5 pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={cancelDeleteConfirm}
+                                        className="px-2.5 py-1 text-[11px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => confirmDeleteGame(game, e)}
+                                        className="px-3 py-1 text-[11px] rounded-lg bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white font-bold shadow-sm transition cursor-pointer"
+                                      >
+                                        Delete
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

@@ -34,6 +34,7 @@ import {
   ChevronDown,
   Store,
   Settings,
+  Gem,
 } from 'lucide-react';
 
 export interface NavNotificationItem {
@@ -79,6 +80,9 @@ export default function Navigation({
   const profileRef = useRef<HTMLDivElement>(null);
 
   const isAdmin = user?.role === 'ADMIN';
+  const isAdminSidebarRoute =
+    Boolean(pathname?.startsWith('/admin')) &&
+    !pathname?.startsWith('/admin/sakuraapi030511');
   const apiUrlBase = process.env.NEXT_PUBLIC_API_URL || 'https://sakuraapi.lol/api/v1';
 
   // Initialize theme & read notification IDs from localStorage
@@ -119,6 +123,18 @@ export default function Navigation({
       window.removeEventListener('sakura-theme-change', handleThemeSync);
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (isAdminSidebarRoute) {
+      document.documentElement.setAttribute('data-admin-sidebar', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-admin-sidebar');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-admin-sidebar');
+    };
+  }, [isAdminSidebarRoute]);
 
   // Close dropdowns when clicking outside
   useEffect(() => {
@@ -234,7 +250,8 @@ export default function Navigation({
     { label: 'Dashboard', href: '/admin', icon: ShieldCheck, exact: true },
     { label: 'Orders', href: '/admin/orders', icon: Receipt },
     { label: 'Transactions', href: '/admin/transactions', icon: History },
-    { label: 'Games & Products', href: '/admin/games', icon: Gamepad2 },
+    { label: 'Games', href: '/admin/games', icon: Gamepad2 },
+    { label: 'Products', href: '/admin/products', icon: Gem },
     { label: 'Resellers', href: '/admin/resellers', icon: Users },
     { label: 'Balance Adjust', href: '/admin/balance', icon: Coins },
     { label: 'API Logs', href: '/admin/logs', icon: Activity },
@@ -1047,18 +1064,195 @@ export default function Navigation({
       </nav>
     ) : null;
 
+  const adminSidebarElement = isAdminSidebarRoute ? (
+    <>
+      {/* Desktop Left Vertical Sidebar (matching theziessstore.store/admin style) */}
+      <aside
+        aria-label="Admin Sidebar Navigation"
+        className="sakura-admin-sidebar hidden lg:flex fixed inset-y-0 left-0 z-[990] w-[260px] flex-col justify-between p-4 bg-[#FAF8FF]/92 backdrop-blur-2xl border-r border-[#EDE9FE] shadow-[4px_0_32px_rgba(124,58,237,0.06)]"
+      >
+        <div className="flex flex-col min-h-0 flex-1">
+          {/* Top Brand Card */}
+          <Link
+            href="/admin"
+            className="sakura-admin-sidebar-card flex items-center gap-3 p-3 rounded-2xl bg-white border border-[#EDE9FE] shadow-[0_4px_16px_rgba(124,58,237,0.06)] hover:border-[#C4B5FD] transition group shrink-0"
+          >
+            <img
+              src="/logo.png"
+              alt="SakuraAPI"
+              className="h-8 w-auto object-contain shrink-0 transition-transform duration-200 group-hover:scale-105"
+            />
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold text-[#1E1B4B] sakura-text-main leading-tight truncate">
+                Sakura<span className="text-[#7C3AED]">API</span>
+              </div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-[#85839A]">
+                ADMIN PANEL
+              </div>
+            </div>
+          </Link>
+
+          {/* Vertical Navigation Links */}
+          <nav className="flex-1 overflow-y-auto py-4 space-y-1.5 pr-0.5">
+            {adminNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = isActive(item);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl text-[13px] transition-all duration-200 ${
+                    active
+                      ? 'sakura-admin-sidebar-card bg-white text-[#1E1B4B] sakura-text-main font-bold shadow-[0_4px_16px_rgba(124,58,237,0.10)] border border-[#EDE9FE]'
+                      : 'text-[#64748B] sakura-text-muted hover:text-[#1E1B4B] hover:bg-white/70 font-medium border border-transparent'
+                  }`}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        active ? 'text-[#7C3AED]' : 'text-[#94A3B8]'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {active && (
+                    <span className="w-2 h-2 rounded-full bg-[#7C3AED] shadow-[0_0_8px_rgba(124,58,237,0.5)] shrink-0" />
+                  )}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Signed-in User Card */}
+        <div className="sakura-admin-sidebar-card p-3.5 rounded-2xl bg-white border border-[#EDE9FE] shadow-[0_4px_16px_rgba(124,58,237,0.06)] space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#85839A]">
+              SIGNED IN AS
+            </span>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle Theme"
+              className="w-7 h-7 rounded-lg bg-[#F8F7FF] border border-[#EDE9FE] flex items-center justify-center text-[#85839A] hover:text-[#7C3AED] transition cursor-pointer"
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Moon className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+          <div className="text-xs font-bold text-[#1E1B4B] sakura-text-main truncate">
+            {user?.email || userDisplayHandle || 'Admin'}
+          </div>
+          <div className="pt-2 border-t border-[#EDE9FE] sakura-divider">
+            <button
+              type="button"
+              onClick={logout}
+              className="w-full flex items-center justify-between text-xs font-bold text-rose-600 hover:text-rose-700 transition cursor-pointer"
+            >
+              <span>ចាកចេញ</span>
+              <span>→</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Compact Header (< lg) */}
+      <header className="sakura-header lg:hidden fixed top-0 inset-x-0 z-[990] bg-white/92 backdrop-blur-xl border-b border-[#EDE9FE] shadow-[0_4px_24px_-6px_rgba(124,58,237,0.06)]">
+        <div className="px-3 flex items-center justify-between h-14 gap-2">
+          <Link href="/admin" className="flex items-center gap-2 min-w-0">
+            <img src="/logo.png" alt="SakuraAPI" className="h-7 w-auto object-contain shrink-0" />
+            <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-[#EDE9FE] text-[#7C3AED] border border-[#C4B5FD] shrink-0">
+              ADMIN
+            </span>
+          </Link>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle Theme"
+              className="w-9 h-9 rounded-xl bg-[#F8F7FF] border border-[#EDE9FE] flex items-center justify-center text-[#85839A]"
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Toggle Admin Menu"
+              className="w-9 h-9 rounded-xl bg-[#F8F7FF] border border-[#EDE9FE] flex items-center justify-center text-[#1E1B4B]"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="px-3 pb-4 pt-2 border-t border-[#EDE9FE] bg-white/98 space-y-2 max-h-[80vh] overflow-y-auto">
+            {adminNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = isActive(item);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`flex items-center justify-between px-3.5 py-2.5 rounded-2xl text-xs transition ${
+                    active
+                      ? 'bg-[#F5F3FF] text-[#7C3AED] font-bold border border-[#EDE9FE]'
+                      : 'text-[#64748B] font-medium hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4" />
+                    <span>{item.label}</span>
+                  </span>
+                  {active && <span className="w-2 h-2 rounded-full bg-[#7C3AED]" />}
+                </Link>
+              );
+            })}
+            <div className="pt-2 border-t border-[#EDE9FE] flex items-center justify-between px-2">
+              <span className="text-[11px] font-semibold text-[#64748B] truncate">
+                {user?.email || 'Admin'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  logout();
+                }}
+                className="text-xs font-bold text-rose-600"
+              >
+                ចាកចេញ →
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+    </>
+  ) : null;
+
   return (
     <>
-      {/* Spacer for fixed top header */}
-      <div className="h-14 sm:h-[68px] w-full shrink-0" aria-hidden="true" />
+      {/* Spacer for fixed top header (hidden on desktop when Admin Sidebar is active) */}
+      <div
+        className={`h-14 sm:h-[68px] w-full shrink-0 ${isAdminSidebarRoute ? 'lg:hidden' : ''}`}
+        aria-hidden="true"
+      />
       {mounted && typeof document !== 'undefined' ? (
         <>
-          {createPortal(headerElement, document.body)}
+          {createPortal(isAdminSidebarRoute ? adminSidebarElement : headerElement, document.body)}
           {bottomNavElement && createPortal(bottomNavElement, document.body)}
         </>
       ) : (
         <>
-          {headerElement}
+          {isAdminSidebarRoute ? adminSidebarElement : headerElement}
           {bottomNavElement}
         </>
       )}

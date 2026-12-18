@@ -1,6 +1,8 @@
-import { IsString, IsOptional, IsNumber, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsEnum, IsArray, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { ProductStatus } from '@prisma/client';
+import { ProviderRouteDto } from './create-product.dto';
 
 export class UpdateProductDto {
   @ApiPropertyOptional({ example: '80 Tokens' })
@@ -37,6 +39,13 @@ export class UpdateProductDto {
   @IsOptional()
   @IsString()
   providerProductId?: string;
+
+  @ApiPropertyOptional({ type: [ProviderRouteDto], description: 'Multi-call bundle routes (calls all configured providers)' })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProviderRouteDto)
+  providerRoutes?: ProviderRouteDto[];
 
   @ApiPropertyOptional({ example: 1, description: 'Slot position where product stays' })
   @IsOptional()

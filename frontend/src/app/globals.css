@@ -283,6 +283,23 @@ html[data-theme="dark"] .sakura-footer {
   line-height: 1.7;
 }
 
+/* Admin Left Sidebar Desktop Offset */
+@media (min-width: 1024px) {
+  html[data-admin-sidebar="true"] body {
+    padding-left: 260px;
+  }
+}
+
+html[data-theme="dark"] .sakura-admin-sidebar {
+  background: rgba(15, 11, 30, 0.94) !important;
+  border-color: #2E2552 !important;
+}
+
+html[data-theme="dark"] .sakura-admin-sidebar-card {
+  background: rgba(24, 19, 46, 0.95) !important;
+  border-color: #2E2552 !important;
+}
+
 /* Respect prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
   .animate-slide-up-1,

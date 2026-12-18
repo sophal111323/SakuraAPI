@@ -583,12 +583,14 @@ export class AdminService {
         id: p.id,
         code: p.code,
         name: p.name,
+        iconUrl: p.iconUrl,
         provider: p.provider || 'FROZENYUKI',
         resellerPrice: Number(p.resellerPrice),
         providerPrice: Number(p.providerPrice),
         status: p.status,
         providerGameCode: p.providerGameCode,
         providerProductId: p.providerProductId,
+        providerRoutes: (p as any).providerRoutes || null,
         slot: (p as any).slot ?? 1,
         createdAt: p.createdAt,
       })),
@@ -688,17 +690,30 @@ export class AdminService {
       throw new ConflictException(`Product code '${cleanCode}' already exists for ${game.name}`);
     }
 
+    const normalizedRoutes = Array.isArray(dto.providerRoutes)
+      ? dto.providerRoutes
+          .filter((r) => r && r.provider && r.productCode?.trim())
+          .map((r) => ({
+            provider: r.provider.toUpperCase().trim(),
+            gameCode: r.gameCode?.trim() || '',
+            productCode: r.productCode.trim(),
+          }))
+      : null;
+
+    const firstRoute = normalizedRoutes && normalizedRoutes.length > 0 ? normalizedRoutes[0] : null;
+
     return this.prisma.product.create({
       data: {
         gameId,
         code: cleanCode,
         name: dto.name.trim(),
         iconUrl: dto.iconUrl?.trim() || null,
-        provider: dto.provider ? dto.provider.toUpperCase().trim() : (game.provider || 'FROZENYUKI'),
+        provider: firstRoute?.provider || (dto.provider ? dto.provider.toUpperCase().trim() : (game.provider || 'FROZENYUKI')),
         resellerPrice: dto.resellerPrice,
         providerPrice: dto.providerPrice ?? dto.resellerPrice,
-        providerGameCode: dto.providerGameCode?.trim() || null,
-        providerProductId: dto.providerProductId?.trim() || null,
+        providerGameCode: firstRoute ? (firstRoute.gameCode || null) : (dto.providerGameCode?.trim() || null),
+        providerProductId: firstRoute ? firstRoute.productCode : (dto.providerProductId?.trim() || null),
+        ...(normalizedRoutes && normalizedRoutes.length > 0 ? { providerRoutes: normalizedRoutes } : {}),
         slot: dto.slot !== undefined ? Number(dto.slot) : 1,
         status: dto.status || ProductStatus.AVAILABLE,
       },
@@ -711,16 +726,41 @@ export class AdminService {
       throw new NotFoundException('Product not found');
     }
 
+    const normalizedRoutes =
+      dto.providerRoutes !== undefined
+        ? Array.isArray(dto.providerRoutes)
+          ? dto.providerRoutes
+              .filter((r) => r && r.provider && r.productCode?.trim())
+              .map((r) => ({
+                provider: r.provider.toUpperCase().trim(),
+                gameCode: r.gameCode?.trim() || '',
+                productCode: r.productCode.trim(),
+              }))
+          : []
+        : undefined;
+
+    const firstRoute = normalizedRoutes && normalizedRoutes.length > 0 ? normalizedRoutes[0] : null;
+
     return this.prisma.product.update({
       where: { id },
       data: {
         ...(dto.name ? { name: dto.name.trim() } : {}),
         ...(dto.iconUrl !== undefined ? { iconUrl: dto.iconUrl?.trim() || null } : {}),
-        ...(dto.provider ? { provider: dto.provider.toUpperCase().trim() } : {}),
+        ...(firstRoute
+          ? {
+              provider: firstRoute.provider,
+              providerGameCode: firstRoute.gameCode || null,
+              providerProductId: firstRoute.productCode,
+              providerRoutes: normalizedRoutes,
+            }
+          : {
+              ...(dto.provider ? { provider: dto.provider.toUpperCase().trim() } : {}),
+              ...(dto.providerGameCode !== undefined ? { providerGameCode: dto.providerGameCode?.trim() || null } : {}),
+              ...(dto.providerProductId !== undefined ? { providerProductId: dto.providerProductId?.trim() || null } : {}),
+              ...(normalizedRoutes !== undefined ? { providerRoutes: Prisma.JsonNull } : {}),
+            }),
         ...(dto.resellerPrice !== undefined ? { resellerPrice: dto.resellerPrice } : {}),
         ...(dto.providerPrice !== undefined ? { providerPrice: dto.providerPrice } : {}),
-        ...(dto.providerGameCode !== undefined ? { providerGameCode: dto.providerGameCode?.trim() || null } : {}),
-        ...(dto.providerProductId !== undefined ? { providerProductId: dto.providerProductId?.trim() || null } : {}),
         ...(dto.slot !== undefined ? { slot: Number(dto.slot) } : {}),
         ...(dto.status ? { status: dto.status } : {}),
       },

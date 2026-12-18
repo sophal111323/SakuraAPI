@@ -1,6 +1,24 @@
-import { IsString, IsNotEmpty, IsNumber, IsOptional, IsEnum } from 'class-validator';
+import { IsString, IsNotEmpty, IsNumber, IsOptional, IsEnum, IsArray, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ProductStatus } from '@prisma/client';
+
+export class ProviderRouteDto {
+  @ApiProperty({ example: 'FROZENYUKI' })
+  @IsString()
+  @IsNotEmpty()
+  provider: string;
+
+  @ApiPropertyOptional({ example: 'ff_my' })
+  @IsOptional()
+  @IsString()
+  gameCode?: string;
+
+  @ApiProperty({ example: 'weeklylite' })
+  @IsString()
+  @IsNotEmpty()
+  productCode: string;
+}
 
 export class CreateProductDto {
   @ApiProperty({ example: 'hok-80', description: 'Product code' })
@@ -42,6 +60,13 @@ export class CreateProductDto {
   @IsOptional()
   @IsString()
   providerProductId?: string;
+
+  @ApiPropertyOptional({ type: [ProviderRouteDto], description: 'Multi-call bundle routes (calls all configured providers)' })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProviderRouteDto)
+  providerRoutes?: ProviderRouteDto[];
 
   @ApiPropertyOptional({ example: 1, description: 'Slot position where product stays' })
   @IsOptional()

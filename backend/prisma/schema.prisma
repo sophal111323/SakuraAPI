@@ -186,6 +186,7 @@ model Product {
   status            ProductStatus @default(AVAILABLE)
   providerGameCode  String?
   providerProductId String?
+  providerRoutes    Json?
   slot              Int           @default(1)
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt

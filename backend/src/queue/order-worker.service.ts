@@ -17,6 +17,7 @@ import { OrderDispatchJobData } from './interfaces/order-job.interface';
 import { ORDERS_QUEUE_NAME } from './order-queue.service';
 import { OrderStatus } from '@prisma/client';
 import { ProviderOrderResponse } from '../provider/interfaces/provider.interface';
+import { executeProviderRoutes, resolveProductRoutes } from '../provider/bundle-dispatch.helper';
 
 @Injectable()
 export class OrderWorkerService implements OnModuleInit, OnModuleDestroy {
@@ -80,38 +81,33 @@ export class OrderWorkerService implements OnModuleInit, OnModuleDestroy {
     const data = job.data;
     this.logger.log(`⚙️ Worker processing order: ${data.orderNumber} (Game: ${data.gameCode}, Item: ${data.productCode}, Player: ${data.playerId})`);
 
-    // 1. Dispatch order to selected upstream provider (SoraTopup / JLASTORE)
+    // 1. Dispatch order to selected upstream provider(s) (Single or Multi-Call Bundle)
     let providerResult: ProviderOrderResponse;
 
     try {
-      if (data.provider === 'JLA') {
-        this.logger.log(`🌸 Worker dispatching ${data.orderNumber} to JLASTORE`);
-        providerResult = await this.jlaStoreService.createTopupOrder({
-          gameCode: data.providerGameCode,
-          productCode: data.providerProductId,
-          playerId: data.playerId,
-          serverId: data.serverId || undefined,
-          partnerOrderId: data.orderNumber,
-        });
-      } else if (data.provider === 'SORATOPUP_PARTNER') {
-        this.logger.log(`🚀 Worker dispatching ${data.orderNumber} to SoraPartner`);
-        providerResult = await this.soraTopupPartnerService.createTopupOrder({
-          gameCode: data.providerGameCode,
-          productCode: data.providerProductId,
-          playerId: data.playerId,
-          serverId: data.serverId || undefined,
-          partnerOrderId: data.orderNumber,
-        });
-      } else {
-        this.logger.log(`🌸 Worker dispatching ${data.orderNumber} to SoraTopup / FrozenYuki`);
-        providerResult = await this.soraTopupService.createTopupOrder({
-          gameCode: data.providerGameCode,
-          productCode: data.providerProductId,
-          playerId: data.playerId,
-          serverId: data.serverId || undefined,
-          partnerOrderId: data.orderNumber,
-        });
-      }
+      const routes = resolveProductRoutes({
+        providerRoutes: data.providerRoutes,
+        defaultProvider: data.provider,
+        defaultGameCode: data.providerGameCode,
+        defaultProductCode: data.providerProductId,
+      });
+
+      this.logger.log(
+        `🌸 Worker dispatching ${data.orderNumber} (${routes.length > 1 ? `BUNDLE ×${routes.length}` : routes[0].provider})`,
+      );
+
+      providerResult = await executeProviderRoutes({
+        routes,
+        playerId: data.playerId,
+        serverId: data.serverId || undefined,
+        orderNumber: data.orderNumber,
+        services: {
+          soraTopupService: this.soraTopupService,
+          soraTopupPartnerService: this.soraTopupPartnerService,
+          jlaStoreService: this.jlaStoreService,
+        },
+        logger: this.logger,
+      });
     } catch (dispatchErr: any) {
       this.logger.error(`Error in worker provider dispatch for ${data.orderNumber}: ${dispatchErr.message}`);
       // Throw to trigger BullMQ auto-retry if network failed

@@ -397,7 +397,7 @@ export default function AdminResellersPage() {
           <div className="absolute bottom-10 left-1/4 w-[360px] h-[360px] rounded-full bg-[#BAE6FD]/40 blur-[125px] animate-blob-float" />
         </div>
 
-        <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-20 sm:pt-24 pb-24 space-y-6">
+        <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 lg:pt-8 pb-24 space-y-6">
           {/* Feedback Toast */}
           {feedback && (
             <div
